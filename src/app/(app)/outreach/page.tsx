@@ -30,6 +30,7 @@ export default function OutreachPage() {
   const leads = useApi<{ items: Lead[]; total: number }>("/api/leads?pageSize=100&status=qualified");
   const allLeads = useApi<{ items: Lead[] }>("/api/leads?pageSize=100");
   const products = useApi<{ items: Product[] }>("/api/products");
+  const account = useApi<{ user: { name: string }; workspace: { senderName: string | null } }>("/api/account");
   const drafts = useApi<{ items: { message: Message }[] }>("/api/messages?status=draft");
   const history = useApi<{ items: { message: Message; lead: Lead }[] }>("/api/messages");
 
@@ -64,9 +65,9 @@ export default function OutreachPage() {
       company_name: lead?.companyName,
       product_name: product?.name,
       product_description: product?.description?.slice(0, 400),
-      sender_name: "Your Name",
+      sender_name: account.data?.workspace.senderName || account.data?.user.name || "Your Name",
     }),
-    [lead, product],
+    [lead, product, account.data],
   );
 
   const previewSubject = render(subject, vars);
@@ -141,7 +142,7 @@ export default function OutreachPage() {
                   {(templates.data?.items || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </SelectField>
                 <SelectField
-                  label={`Recipient — qualified leads (${qualified.length})`}
+                  label={qualified.length ? `Recipient — qualified leads (${qualified.length})` : "Recipient — no qualified leads yet (showing all; sending stays blocked until a lead is approved)"}
                   value={leadId}
                   onChange={(e) => setLeadId(e.target.value)}
                 >
@@ -239,7 +240,22 @@ export default function OutreachPage() {
                             await api(`/api/messages/${m.id}`, { body: { action: "mark_sent" } });
                             toast("ok", "Marked as sent");
                             drafts.reload(); history.reload();
-                          } catch (e) { toast("bad", (e as Error).message); } finally { setBusy(""); }
+                          } catch (e) {
+                            const err = e as { message: string; status?: number; details?: { requiresOverride?: boolean; blockers?: { message: string }[] } };
+                            const blockers = err.details?.blockers || [];
+                            if (err.status === 409 && err.details?.requiresOverride) {
+                              const list = blockers.map((b) => `• ${b.message}`).join("\n");
+                              if (confirm(`This draft has send-safeguard problems:\n${list}\n\nIf you already sent it manually outside ExportLens, confirm to record it as sent (the override is logged).`)) {
+                                try {
+                                  await api(`/api/messages/${m.id}`, { body: { action: "mark_sent", override: true, overrideReason: "Confirmed in Outreach Studio" } });
+                                  toast("ok", "Marked as sent (override recorded)");
+                                  drafts.reload(); history.reload();
+                                } catch (e2) { toast("bad", (e2 as Error).message); }
+                              }
+                            } else {
+                              toast("bad", err.message);
+                            }
+                          } finally { setBusy(""); }
                         }}>Mark sent</Button>
                         <Button size="sm" variant="danger" onClick={async () => {
                           if (!confirm("Delete this draft?")) return;

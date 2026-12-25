@@ -57,7 +57,7 @@ export default function ClassificationPage() {
     setBusy(c.id);
     try {
       await api(`/api/classification/${c.id}/review`, { body: { status, overrideType: override } });
-      toast("ok", status === "approved" ? "Approved → lead qualified" : "Overridden");
+      toast("ok", status === "approved" ? "Classification approved" : "Classification overridden");
       classifications.reload();
       reviewQueue.reload();
       allLeads.reload();

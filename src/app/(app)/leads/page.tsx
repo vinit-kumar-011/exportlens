@@ -291,7 +291,11 @@ function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
       setPreview(res);
       setMapping(res.mapping);
       const d: Record<number, "create" | "skip" | "merge"> = {};
-      res.rows.forEach((r) => { d[r.rowNumber] = r.errors.length ? "skip" : "create"; });
+      // Defaults must honor the auto-skip setting — every row gets an explicit
+      // decision, so a default of "create" would silently override the checkbox.
+      res.rows.forEach((r) => {
+        d[r.rowNumber] = r.errors.length ? "skip" : r.duplicateReasons.length && skipDupes ? "skip" : "create";
+      });
       setDecisions(d);
     } catch (e) {
       setErr((e as Error).message);
@@ -401,7 +405,25 @@ function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
                 <b className="text-[var(--color-warn)]">{preview.duplicateCount} duplicates</b>
               </span>
               <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={skipDupes} onChange={(e) => setSkipDupes(e.target.checked)} className="accent-[var(--color-accent)]" />
+                <input
+                  type="checkbox"
+                  checked={skipDupes}
+                  onChange={(e) => {
+                    const v = e.target.checked;
+                    setSkipDupes(v);
+                    // Re-apply the default to duplicate rows so toggling takes effect.
+                    if (preview) {
+                      setDecisions((prev) => {
+                        const next = { ...prev };
+                        for (const r of preview.rows) {
+                          if (!r.errors.length && r.duplicateReasons.length) next[r.rowNumber] = v ? "skip" : "create";
+                        }
+                        return next;
+                      });
+                    }
+                  }}
+                  className="accent-[var(--color-accent)]"
+                />
                 Auto-skip duplicates
               </label>
             </div>
