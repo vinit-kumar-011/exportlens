@@ -1,21 +1,58 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db";
-import { products, productFiles, leadProducts } from "@/db/schema";
-import { parseBody, route } from "@/lib/api";
-import { productSchema } from "@/lib/product-schema";
+import { products, productFiles } from "@/db/schema";
+import { ApiError, parseBody, route } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
 
 export const GET = route(async ({ auth }) => {
-  const ps = await db.select().from(products).where(eq(products.workspaceId, auth.workspaceId)).orderBy(desc(products.createdAt));
-  const files = await db.select({ id: productFiles.id, productId: productFiles.productId, kind: productFiles.kind, filename: productFiles.filename, size: productFiles.size, mimeType: productFiles.mimeType, createdAt: productFiles.createdAt })
-    .from(productFiles).where(eq(productFiles.workspaceId, auth.workspaceId));
-  const counts = await db.select({ productId: leadProducts.productId, c: sql<number>`count(*)::int` }).from(leadProducts).innerJoin(products, eq(products.id, leadProducts.productId)).where(eq(products.workspaceId, auth.workspaceId)).groupBy(leadProducts.productId);
-  return ps.map((p) => ({ ...p, files: files.filter((f) => f.productId === p.id), leadCount: counts.find((c) => c.productId === p.id)?.c ?? 0 }));
+  const items = await db
+    .select()
+    .from(products)
+    .where(eq(products.workspaceId, auth.workspace.id))
+    .orderBy(sql`${products.createdAt} DESC`);
+
+  const files = await db
+    .select()
+    .from(productFiles)
+    .innerJoin(products, eq(products.id, productFiles.productId))
+    .where(eq(products.workspaceId, auth.workspace.id));
+
+  return {
+    items: items.map((p) => ({
+      ...p,
+      files: files.filter((f) => f.product_files.productId === p.id).map((f) => f.product_files),
+    })),
+  };
+});
+
+const productSchema = z.object({
+  name: z.string().trim().min(1).max(300),
+  category: z.string().max(200).optional().or(z.literal("")),
+  description: z.string().max(5000).optional().or(z.literal("")),
+  hsCode: z.string().max(30).optional().or(z.literal("")),
+  exportPrice: z.string().max(50).optional().or(z.literal("")),
+  moq: z.string().max(100).optional().or(z.literal("")),
+  specifications: z.string().max(5000).optional().or(z.literal("")),
+  websiteUrl: z.string().max(500).optional().or(z.literal("")),
 });
 
 export const POST = route(async ({ req, auth }) => {
-  const i = await parseBody(req, productSchema);
-  const [p] = await db.insert(products).values({ ...i, workspaceId: auth.workspaceId }).returning();
-  await logActivity(db, { workspaceId: auth.workspaceId, userId: auth.userId }, "product", "created", `Product added: ${p.name}`);
-  return p;
+  const input = await parseBody(req, productSchema);
+  const [row] = await db
+    .insert(products)
+    .values({
+      workspaceId: auth.workspace.id,
+      name: input.name,
+      category: input.category || null,
+      description: input.description || null,
+      hsCode: input.hsCode || null,
+      exportPrice: input.exportPrice || null,
+      moq: input.moq || null,
+      specifications: input.specifications || null,
+      websiteUrl: input.websiteUrl || null,
+    })
+    .returning();
+  await logActivity(auth.workspace.id, "product.created", `Product added: ${row.name}`, {}, undefined);
+  return row;
 });

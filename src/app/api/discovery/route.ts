@@ -1,50 +1,115 @@
-import { desc, eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { discoverySearches } from "@/db/schema";
-import { ApiError, parseBody, route } from "@/lib/api";
-import { ADAPTERS, demoSearch, getAdapter, ProviderNotConfiguredError } from "@/lib/discovery";
-import { rateLimit } from "@/lib/rate-limit";
-import { recordProvider } from "@/lib/pipeline-service";
+import { discoverySearches, leads } from "@/db/schema";
+import { parseBody, route } from "@/lib/api";
+import { getAdapter, researchLinks, type DiscoveryQuery } from "@/lib/discovery";
+import { logActivity } from "@/lib/activity";
+import { DEMO_LEADS } from "@/lib/demo-data";
 
-export const GET = route(async ({ auth }) => db.select().from(discoverySearches).where(eq(discoverySearches.workspaceId, auth.workspaceId)).orderBy(desc(discoverySearches.createdAt)).limit(25));
-
-const schema = z.object({
-  mode: z.enum(["live", "demo"]),
-  product: z.string().trim().min(1, "Product category is required").max(150),
-  keywords: z.string().trim().max(200).optional(),
-  country: z.string().trim().min(1).max(80),
-  state: z.string().trim().max(80).optional(),
-  city: z.string().trim().max(80).optional(),
-  buyerType: z.string().trim().max(100).optional(),
-  companyType: z.string().trim().max(100).optional(),
-  source: z.string().trim().min(1).max(50),
+const searchSchema = z.object({
+  mode: z.enum(["automated", "manual", "demo"]).default("manual"),
+  provider: z.string().max(50).default("other"),
+  product: z.string().max(200).optional(),
+  keywords: z.string().max(300).optional(),
+  country: z.string().max(100).optional(),
+  state: z.string().max(100).optional(),
+  city: z.string().max(100).optional(),
+  buyerType: z.string().max(100).optional(),
+  companyType: z.string().max(100).optional(),
+  saveDemo: z.boolean().optional(),
 });
 
+/** POST /api/discovery — run a search (automated adapter / manual links / demo dataset). */
 export const POST = route(async ({ req, auth }) => {
-  rateLimit(`discovery:${auth.workspaceId}`, 20, 60_000);
-  const p = await parseBody(req, schema);
-  const log = (status: string, count: number, error?: string) =>
-    db.insert(discoverySearches).values({ workspaceId: auth.workspaceId, userId: auth.userId, params: p, mode: p.mode, sourcePlatform: p.source, status, resultCount: count, error: error ?? null });
-  if (p.mode === "demo") {
-    const results = demoSearch(p);
-    await log("success", results.length);
-    return { mode: "demo", label: "Demonstration dataset – synthetic prospects, not live data", results };
-  }
-  const adapter = getAdapter(p.source);
-  if (!adapter) throw new ApiError(400, `Unknown source. Available: ${ADAPTERS.map((a) => a.key).join(", ")}`);
-  try {
-    const results = await adapter.search(p);
-    await recordProvider(auth.workspaceId, adapter.key, true);
-    await log("success", results.length);
-    return { mode: "live", label: `Live results from ${adapter.name}. Candidates require manual review.`, results };
-  } catch (e) {
-    if (e instanceof ProviderNotConfiguredError) {
-      await log("requires_configuration", 0, e.message);
-      return { mode: "live", requiresConfiguration: true, provider: adapter.name, missing: e.missing, message: e.message, results: [] };
+  const q = await parseBody(req, searchSchema);
+  const query: DiscoveryQuery = {
+    product: q.product, keywords: q.keywords, country: q.country, state: q.state,
+    city: q.city, buyerType: q.buyerType, companyType: q.companyType, source: q.provider,
+  };
+
+  if (q.mode === "demo") {
+    const needle = [q.product, q.keywords, q.city, q.state, q.country]
+      .filter(Boolean).join(" ").toLowerCase();
+    const results = DEMO_LEADS.filter((d) => {
+      if (!needle) return true;
+      const hay = `${d.productInterest} ${d.companyName} ${d.city} ${d.state} ${d.country} ${d.buyerCategory} ${d.notes}`.toLowerCase();
+      return needle.split(/\s+/).every((w) => hay.includes(w));
+    }).slice(0, 20);
+
+    let saved = 0;
+    if (q.saveDemo && results.length) {
+      for (const d of results) {
+        const [row] = await db
+          .select({ id: leads.id })
+          .from(leads)
+          .where(sql`${leads.workspaceId} = ${auth.workspace.id} AND ${leads.email} = ${d.email}`)
+          .limit(1);
+        if (row) continue;
+        await db.insert(leads).values({
+          workspaceId: auth.workspace.id,
+          ...d,
+          status: "pending_classification",
+          isDemo: true,
+          origin: "demo",
+          sourcePlatform: d.sourcePlatform || "demo",
+        });
+        saved++;
+      }
     }
-    await recordProvider(auth.workspaceId, adapter.key, false, (e as Error).message);
-    await log("error", 0, (e as Error).message);
-    throw new ApiError(502, `${adapter.name} request failed: ${(e as Error).message}`, "provider_error");
+
+    const record = await db
+      .insert(discoverySearches)
+      .values({
+        workspaceId: auth.workspace.id,
+        mode: "demo",
+        provider: "demo",
+        query: q as never,
+        status: "completed",
+        resultCount: results.length,
+        message: saved ? `${results.length} demo result(s), ${saved} saved` : `${results.length} demo result(s)`,
+      })
+      .returning();
+    await logActivity(auth.workspace.id, "discovery.demo", `Demo search returned ${results.length} result(s)`);
+    return { search: record, results, savedCount: saved, links: [] };
   }
+
+  if (q.mode === "automated") {
+    const adapter = getAdapter(q.provider);
+    const result = await adapter.search(query);
+    await db.insert(discoverySearches).values({
+      workspaceId: auth.workspace.id,
+      mode: "automated",
+      provider: adapter.id,
+      query: q as never,
+      status: result.status,
+      resultCount: result.results.length,
+      message: result.message,
+    });
+    return { result, links: result.links || researchLinks(query) };
+  }
+
+  // Manual research: generated shortcuts only — no extraction is claimed.
+  const links = researchLinks(query);
+  await db.insert(discoverySearches).values({
+    workspaceId: auth.workspace.id,
+    mode: "manual",
+    provider: q.provider,
+    query: q as never,
+    status: "completed",
+    resultCount: 0,
+    message: "Manual research shortcuts generated",
+  });
+  return { links, results: [] };
+});
+
+/** GET /api/discovery — search history + provider status list. */
+export const GET = route(async ({ auth }) => {
+  const history = await db
+    .select()
+    .from(discoverySearches)
+    .where(eq(discoverySearches.workspaceId, auth.workspace.id))
+    .orderBy(sql`${discoverySearches.createdAt} DESC`)
+    .limit(30);
+  return { history };
 });

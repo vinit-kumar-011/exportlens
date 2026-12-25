@@ -1,74 +1,230 @@
 "use client";
 import { useState } from "react";
-import { BrainCircuit } from "lucide-react";
 import Link from "next/link";
-import { api, fmtDateTime, useApi } from "@/lib/client";
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Modal, Notice, PageHeader, Pagination, Tabs, TableSkeleton, Td, Th, useUi } from "@/components/ui";
-import { BuyerBadge, ClassSourceBadge, StatusBadge } from "@/components/badges";
-import { ClassificationPanel } from "@/components/classification-panel";
-import type { getLeadDetail, LeadRow } from "@/lib/lead-service";
+import { clsx } from "clsx";
+import { BrainCircuit, CheckCircle2, ShieldAlert, Sparkles } from "lucide-react";
+import { api, useApi, toast, fmtDateTime } from "@/lib/client";
+import { Card, CardHeader, Button, Badge, DemoBadge, EmptyState, PageHeader, Notice, Skeleton, KpiCard, SelectField, Modal } from "@/components/ui";
 
-type Hist = { id: string; leadId: string; companyName: string; buyerType: string; confidence: number; source: string; model: string | null; needsReview: boolean; reasoning: string | null; createdAt: string; isDemo: boolean };
-const VIEWS = [["unclassified", "Unclassified"], ["review", "Needs review"], ["all", "All leads"]] as const;
+type Lead = { id: string; companyName: string | null; email: string | null; status: string; isDemo: boolean };
+type Classification = {
+  id: string; leadId: string; buyerType: string; confidence: string;
+  businessCategory: string | null; productRelevance: string | null;
+  reasoning: string | null; signals: string[] | null; recommendation: string | null;
+  provider: string; status: string; overrideType: string | null; createdAt: string;
+  lead?: Lead;
+};
 
-export default function Classification() {
-  const { toast } = useUi();
-  const [tab, setTab] = useState<"queue" | "history">("queue");
-  const [view, setView] = useState<"unclassified" | "review" | "all">("unclassified");
-  const [page, setPage] = useState(1);
-  const [sel, setSel] = useState<Set<string>>(new Set());
+const TYPES = ["B2B", "POTENTIAL_BUSINESS", "INDIVIDUAL", "UNCERTAIN"] as const;
+
+export default function ClassificationPage() {
   const [busy, setBusy] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
-  const q = view === "unclassified" ? "buyerType=unclassified" : view === "review" ? "status=needs_review" : "";
-  const { data, error, loading, reload } = useApi<{ rows: LeadRow[]; total: number; page: number; pageSize: number }>(`/api/leads?${q}&page=${page}&pageSize=20&sort=created&dir=desc`);
-  const { data: hist, reload: reloadHist } = useApi<Hist[]>(tab === "history" ? "/api/classification" : null);
-  const { data: detail, reload: reloadDetail } = useApi<Awaited<ReturnType<typeof getLeadDetail>>>(open ? `/api/leads/${open}` : null);
-  const { data: acct } = useApi<{ capabilities: { gemini: boolean } }>("/api/account");
-  const gem = acct?.capabilities.gemini;
-  const classify = async (ids: string[], engine: "auto" | "rules") => {
-    setBusy(engine);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [overrideFor, setOverrideFor] = useState<Classification | null>(null);
+  const [overrideType, setOverrideType] = useState("INDIVIDUAL");
+
+  const classifications = useApi<{ items: (Classification & { lead?: Lead })[] }>("/api/classification");
+  const reviewQueue = useApi<{ items: (Classification & { lead?: Lead })[] }>(
+    "/api/classification?all=1",
+  );
+  const leads = useApi<{ items: Lead[]; total: number }>("/api/leads?pageSize=100&status=needs_review");
+
+  const allLeads = useApi<{ items: Lead[]; total: number }>("/api/leads?pageSize=100");
+
+  const pendingLeads = (allLeads.data?.items || []).filter(
+    (l) => !new Set((classifications.data?.items || []).map((c) => c.leadId)).has(l.id),
+  );
+
+  const runBatch = async (ids: string[]) => {
+    if (!ids.length) return;
+    setBusy("classify");
     try {
-      const agg = { ok: 0, failed: 0, engine: "", err: "" };
-      for (let i = 0; i < ids.length; i += 25) {
-        const r = await api<{ succeeded: number; failed: number; engine: string; results: { error?: string }[] }>("/api/leads/bulk", { body: { action: "classify", ids: ids.slice(i, i + 25), engine } });
-        agg.ok += r.succeeded; agg.failed += r.failed; agg.engine = r.engine; agg.err ||= r.results.find((x) => x.error)?.error ?? "";
-      }
-      toast(agg.failed ? "error" : "success", `Classified ${agg.ok} lead(s) via ${agg.engine === "gemini" ? "Gemini AI" : "rules-based fallback (not AI)"}${agg.failed ? `. ${agg.failed} failed: ${agg.err}` : ""}`);
-      setSel(new Set()); reload(); reloadHist();
-    } catch (e) { toast("error", (e as Error).message); } finally { setBusy(""); }
+      const res = await api<{ results: { buyerType: string; provider: string }[] }>("/api/classification", { body: { leadIds: ids } });
+      const gemini = res.results.filter((r) => r.provider === "gemini").length;
+      toast("ok", `Classified ${res.results.length} — ${gemini} via Gemini, ${res.results.length - gemini} via labelled rules fallback`);
+      classifications.reload();
+      allLeads.reload();
+      reviewQueue.reload();
+      setSelected(new Set());
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const classifyAll = async () => { const r = await api<{ rows: LeadRow[] }>("/api/leads?buyerType=unclassified&pageSize=200"); if (!r.rows.length) { toast("info", "No unclassified leads"); return; } await classify(r.rows.map((x) => x.id), "auto"); };
+
+  const review = async (c: Classification, status: "approved" | "overridden", override?: string) => {
+    setBusy(c.id);
+    try {
+      await api(`/api/classification/${c.id}/review`, { body: { status, overrideType: override } });
+      toast("ok", status === "approved" ? "Approved → lead qualified" : "Overridden");
+      classifications.reload();
+      reviewQueue.reload();
+      allLeads.reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+      setOverrideFor(null);
+    }
+  };
+
+  const items = classifications.data?.items || [];
+  const byType = items.reduce<Record<string, number>>((a, c) => ({ ...a, [c.buyerType]: (a[c.buyerType] || 0) + 1 }), {});
+  const pendingReview = items.filter((c) => c.status === "pending");
+  const fallbackCount = items.filter((c) => c.provider === "rules_fallback").length;
+  const geminiCount = items.filter((c) => c.provider === "gemini").length;
+
   return (
     <div>
-      <PageHeader title="AI Classification" subtitle="Classify prospects as B2B buyer, individual consumer, potential business or uncertain – then approve or override each decision."
-        actions={<Button variant="primary" loading={busy === "auto"} onClick={classifyAll}><BrainCircuit className="size-4" />Classify all unclassified</Button>} />
-      <div className="mb-4"><Notice tone={gem ? "ok" : "warn"} title={gem ? "Gemini AI is configured" : "Gemini API key not configured – rules-based fallback is active"}>{gem ? "Classifications use Google Gemini with strict JSON-schema validation and retry on transient errors. Confidence below 65% is flagged for manual review." : "Results will be clearly labelled “Rules-based fallback”. They come from deterministic keyword heuristics and are NOT AI-generated. Set GEMINI_API_KEY to enable Gemini."}</Notice></div>
-      <Tabs value={tab} onChange={setTab} tabs={[["queue", "Review queue"], ["history", "Classification history"]]} />
-      {tab === "queue" ? (
-        <Card>
-          <div className="flex flex-wrap items-center gap-2 border-b p-3">
-            <div className="flex rounded-lg border p-0.5">{VIEWS.map(([k, l]) => <button key={k} onClick={() => { setView(k); setPage(1); setSel(new Set()); }} className={`rounded-md px-3 py-1 text-xs font-medium ${view === k ? "bg-accent-soft text-accent" : "text-muted"}`}>{l}</button>)}</div>
-            <Button size="sm" variant="primary" disabled={!sel.size} loading={busy === "auto"} onClick={() => classify([...sel], "auto")}>Classify {sel.size || ""} selected</Button>
-            <Button size="sm" disabled={!sel.size} loading={busy === "rules"} onClick={() => classify([...sel], "rules")}>Use rules-based fallback</Button>
+      <PageHeader
+        title="AI Classification"
+        subtitle="Gemini evaluates each prospect as B2B / Potential business / Individual / Uncertain — low confidence is always flagged for human review."
+        action={
+          <div className="flex gap-2">
+            <Button onClick={() => runBatch(pendingLeads.slice(0, 20).map((l) => l.id))} loading={busy === "classify"} disabled={!pendingLeads.length}>
+              <Sparkles className="size-4" /> Classify unclassified ({pendingLeads.length})
+            </Button>
+            <Button variant="primary" onClick={() => runBatch((leads.data?.items || []).map((l) => l.id))} loading={busy === "classify"} disabled={!(leads.data?.items || []).length}>
+              <BrainCircuit className="size-4" /> Classify review queue ({leads.data?.items?.length || 0})
+            </Button>
           </div>
-          {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <TableSkeleton /> : !data?.rows.length ? <EmptyState title="Nothing here" text={view === "unclassified" ? "All leads are classified." : "No leads in this view."} /> : (
-            <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b"><Th className="w-8"><input type="checkbox" aria-label="Select all" checked={data.rows.every((r) => sel.has(r.id))} onChange={() => setSel((s) => { const all = data.rows.every((r) => s.has(r.id)); const n = new Set(s); data.rows.forEach((r) => (all ? n.delete(r.id) : n.add(r.id))); return n; })} /></Th><Th>Company</Th><Th>Classification</Th><Th>Confidence</Th><Th>Method</Th><Th>Status</Th><Th /></tr></thead>
-              <tbody>{data.rows.map((l) => <tr key={l.id} className="border-b last:border-0 hover:bg-surface-2/60"><Td><input type="checkbox" aria-label={`Select ${l.companyName}`} checked={sel.has(l.id)} onChange={() => setSel((s) => { const n = new Set(s); if (n.has(l.id)) n.delete(l.id); else n.add(l.id); return n; })} /></Td>
-                <Td><Link href={`/leads/${l.id}`} className="font-medium hover:text-accent">{l.companyName}</Link>{l.isDemo && <> <Badge tone="warn">DEMO</Badge></>}<p className="text-xs text-muted">{[l.city, l.state].filter(Boolean).join(", ")}</p></Td>
-                <Td><BuyerBadge type={l.buyerType} />{l.needsReview && <> <Badge tone="violet">Review</Badge></>}</Td><Td className="tabular">{l.classificationConfidence != null ? `${Math.round(l.classificationConfidence * 100)}%` : "—"}</Td><Td><ClassSourceBadge source={l.classificationSource} /></Td><Td><StatusBadge status={l.status} /></Td>
-                <Td className="text-right"><Button size="sm" onClick={() => setOpen(l.id)}>Review</Button></Td></tr>)}</tbody></table></div>
-          )}
-          {data && <Pagination page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />}
+        }
+      />
+
+      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-6">
+        <KpiCard label="B2B buyers" value={byType.B2B || 0} tone="good" />
+        <KpiCard label="Potential business" value={byType.POTENTIAL_BUSINESS || 0} />
+        <KpiCard label="Individual" value={byType.INDIVIDUAL || 0} tone="warn" />
+        <KpiCard label="Uncertain" value={byType.UNCERTAIN || 0} tone="warn" />
+        <KpiCard label="Pending review" value={pendingReview.length} tone={pendingReview.length ? "warn" : undefined} />
+        <KpiCard label="Provider split" value={<span className="text-base">{geminiCount}<span className="text-xs font-normal text-[var(--color-muted)]"> AI / {fallbackCount} fallback</span></span>} />
+      </div>
+
+      <div className="mb-4 grid gap-3 md:grid-cols-2">
+        <Notice tone="info">
+          {geminiCount > 0
+            ? `${geminiCount} classification(s) came from Gemini.`
+            : "GEMINI_API_KEY is not configured — all results below are from the rules-based fallback and are labelled accordingly."}
+          {" "}Human approval is always required before a lead becomes Qualified; AI never auto-qualifies.
+        </Notice>
+        <Notice tone="info">
+          The rules fallback is deterministic and confidence-capped (max 85%). Low-confidence results are marked
+          “Flagged for manual review”.
+        </Notice>
+      </div>
+
+      {!items.length && !classifications.loading && (
+        <Card className="mb-4">
+          <EmptyState
+            icon={<BrainCircuit className="size-5" />}
+            title="Nothing classified yet"
+            text="Run classification on your leads — with Gemini when configured, or with the clearly-labelled rules-based fallback."
+            action={<Button variant="primary" onClick={() => runBatch((allLeads.data?.items || []).slice(0, 20).map((l) => l.id))} loading={busy === "classify"}>
+              Classify first 20 leads
+            </Button>}
+          />
         </Card>
-      ) : (
-        <Card><CardHeader title="Classification history" subtitle="Every classification run and manual decision is recorded" />
-          {!hist ? <TableSkeleton /> : !hist.length ? <EmptyState title="No classifications yet" /> : (
-            <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b"><Th>Company</Th><Th>Result</Th><Th>Confidence</Th><Th>Method</Th><Th>When</Th><Th>Reasoning</Th></tr></thead>
-              <tbody>{hist.map((h) => <tr key={h.id} className="border-b align-top last:border-0"><Td><Link href={`/leads/${h.leadId}`} className="font-medium hover:text-accent">{h.companyName}</Link></Td><Td><BuyerBadge type={h.buyerType} /></Td><Td className="tabular">{Math.round(h.confidence * 100)}%</Td><Td><ClassSourceBadge source={h.source} /></Td><Td className="whitespace-nowrap text-xs text-muted">{fmtDateTime(h.createdAt)}</Td><Td className="max-w-md text-xs text-muted">{h.reasoning}</Td></tr>)}</tbody></table></div>
-          )}</Card>
       )}
-      <Modal open={!!open} onClose={() => setOpen(null)} title={detail?.lead.companyName ?? "Review"} size="lg">
-        {detail && <ClassificationPanel lead={detail.lead} classifications={detail.classifications} onChanged={() => { reloadDetail(); reload(); reloadHist(); }} />}
+
+      {selected.size > 0 && (
+        <Card className="mb-4 p-3">
+          <span className="mr-3 text-sm font-medium">{selected.size} selected</span>
+          <Button size="sm" variant="primary" onClick={() => runBatch([...selected])} loading={busy === "classify"}>Classify selected</Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader title="Classification history" subtitle="Newest first — click a lead to open its full profile" />
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-[var(--color-border)] text-left text-xs text-[var(--color-muted)]">
+                <th className="px-3 py-2.5" />
+                <th className="px-3 py-2.5 font-medium">Lead</th>
+                <th className="px-3 py-2.5 font-medium">Type</th>
+                <th className="px-3 py-2.5 font-medium">Confidence</th>
+                <th className="px-3 py-2.5 font-medium">Provider</th>
+                <th className="px-3 py-2.5 font-medium">Status</th>
+                <th className="px-3 py-2.5 font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((c) => (
+                <tr key={c.id} className="border-b border-[var(--color-border)]/60 last:border-0 hover:bg-[var(--color-surface-2)]/50">
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(c.leadId)}
+                      onChange={() => {
+                        const n = new Set(selected);
+                        n.has(c.leadId) ? n.delete(c.leadId) : n.add(c.leadId);
+                        setSelected(n);
+                      }}
+                      className="accent-[var(--color-accent)]"
+                    />
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <Link href={`/leads/${c.leadId}`} className="flex items-center gap-2 font-medium hover:text-[var(--color-accent)]">
+                      {c.lead?.companyName || c.lead?.email || "Lead"} {c.lead?.isDemo && <DemoBadge />}
+                    </Link>
+                    <span className="text-[11px] text-[var(--color-muted)]">{fmtDateTime(c.createdAt)}</span>
+                  </td>
+                  <td className="px-3 py-2.5"><Badge value={c.buyerType} /></td>
+                  <td className="px-3 py-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--color-surface-2)]">
+                        <div
+                          className={clsx("h-full rounded-full", Number(c.confidence) >= 0.7 ? "bg-[var(--color-accent)]" : "bg-[var(--color-warn)]")}
+                          style={{ width: `${Math.round(Number(c.confidence) * 100)}%` }}
+                        />
+                      </div>
+                      <span className="text-xs text-[var(--color-muted)]">{Math.round(Number(c.confidence) * 100)}%</span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5"><Badge value={c.provider} /></td>
+                  <td className="px-3 py-2.5"><Badge value={c.status} /></td>
+                  <td className="px-3 py-2.5">
+                    {c.status === "pending" ? (
+                      <div className="flex gap-1.5">
+                        <Button size="sm" variant="primary" loading={busy === c.id} onClick={() => review(c, "approved")}>
+                          <CheckCircle2 className="size-3.5" /> Approve
+                        </Button>
+                        <Button size="sm" onClick={() => setOverrideFor(c)}>
+                          <ShieldAlert className="size-3.5" /> Override
+                        </Button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--color-muted)]">
+                        {c.status === "overridden" && c.overrideType ? `→ ${c.overrideType.replace(/_/g, " ")}` : "reviewed"}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {!items.length && !classifications.loading && (
+                <tr><td colSpan={7} className="px-4 py-6 text-center text-xs text-[var(--color-muted)]">No classifications yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* Override modal */}
+      <Modal open={!!overrideFor} onClose={() => setOverrideFor(null)} title="Manual override" width="max-w-sm">
+        <p className="mb-3 text-xs text-[var(--color-muted)]">
+          {overrideFor?.reasoning?.slice(0, 200)}
+        </p>
+        <SelectField label="Your classification" value={overrideType} onChange={(e) => setOverrideType(e.target.value)}>
+          {TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+        </SelectField>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setOverrideFor(null)}>Cancel</Button>
+          <Button variant="primary" loading={busy === overrideFor?.id} onClick={() => overrideFor && review(overrideFor, "overridden", overrideType)}>
+            Apply override
+          </Button>
+        </div>
       </Modal>
     </div>
   );

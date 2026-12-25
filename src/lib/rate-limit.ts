@@ -1,23 +1,16 @@
-import { ApiError } from "@/lib/api";
-
+/** Simple in-memory sliding-window rate limiter (per server process). */
 const buckets = new Map<string, number[]>();
 
-/** In-memory sliding-window limiter (per server process). Throws 429 when exceeded. */
-export function rateLimit(key: string, limit: number, windowMs: number) {
+export function rateLimit(key: string, max: number, windowMs: number) {
   const now = Date.now();
-  const hits = (buckets.get(key) ?? []).filter((t) => now - t < windowMs);
-  if (hits.length >= limit) {
-    buckets.set(key, hits);
-    const retry = Math.ceil((windowMs - (now - hits[0])) / 1000);
-    throw new ApiError(429, `Too many requests. Try again in ${retry}s.`, "rate_limited");
+  const hits = (buckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (hits.length >= max) {
+    const err = new Error("Too many requests, please try again later.");
+    (err as Error & { status: number; code: string }).status = 429;
+    (err as Error & { status: number; code: string }).code = "rate_limited";
+    throw err;
   }
   hits.push(now);
   buckets.set(key, hits);
-  if (buckets.size > 5000) {
-    for (const [k, v] of buckets) if (!v.some((t) => now - t < windowMs)) buckets.delete(k);
-  }
-}
-
-export function resetRateLimits() {
-  buckets.clear();
+  if (buckets.size > 5000) buckets.clear(); // safety valve
 }

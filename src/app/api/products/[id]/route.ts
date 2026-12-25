@@ -1,25 +1,56 @@
-import { and, eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db";
 import { products, productFiles } from "@/db/schema";
-import { notFound, parseBody, route } from "@/lib/api";
-import { logActivity } from "@/lib/activity";
-import { storage } from "@/lib/storage";
-import { productSchema } from "@/lib/product-schema";
+import { ApiError, parseBody, route } from "@/lib/api";
+import { deleteFile } from "@/lib/storage";
 
-export const PATCH = route<{ id: string }>(async ({ req, auth, params }) => {
-  const i = await parseBody(req, productSchema.partial());
-  const [p] = await db.update(products).set({ ...i, updatedAt: new Date() }).where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspaceId))).returning();
-  if (!p) throw notFound("Product");
-  await logActivity(db, { workspaceId: auth.workspaceId, userId: auth.userId }, "product", "updated", `Product updated: ${p.name}`);
-  return p;
+export const GET = route(async ({ params, auth }) => {
+  const [product] = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspace.id)))
+    .limit(1);
+  if (!product) throw new ApiError(404, "Product not found", "not_found");
+  const files = await db.select().from(productFiles).where(eq(productFiles.productId, product.id));
+  return { product, files };
 });
 
-export const DELETE = route<{ id: string }>(async ({ auth, params }) => {
-  const where = and(eq(productFiles.productId, params.id), eq(productFiles.workspaceId, auth.workspaceId));
-  const files = await db.select().from(productFiles).where(where);
-  const [p] = await db.delete(products).where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspaceId))).returning();
-  if (!p) throw notFound("Product");
-  await Promise.all(files.map((f) => storage.remove(f.storageKey)));
-  await logActivity(db, { workspaceId: auth.workspaceId, userId: auth.userId }, "product", "deleted", `Product deleted: ${p.name}`);
-  return { ok: true };
+const updateSchema = z.object({
+  name: z.string().trim().min(1).max(300).optional(),
+  category: z.string().max(200).optional(),
+  description: z.string().max(5000).optional(),
+  hsCode: z.string().max(30).optional(),
+  exportPrice: z.string().max(50).optional(),
+  moq: z.string().max(100).optional(),
+  specifications: z.string().max(5000).optional(),
+  websiteUrl: z.string().max(500).optional(),
+});
+
+export const PUT = route(async ({ req, params, auth }) => {
+  const input = await parseBody(req, updateSchema);
+  const [row] = await db
+    .update(products)
+    .set({ ...input, updatedAt: new Date() })
+    .where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspace.id)))
+    .returning();
+  if (!row) throw new ApiError(404, "Product not found", "not_found");
+  return row;
+});
+
+export const DELETE = route(async ({ params, auth }) => {
+  const files = await db
+    .select()
+    .from(productFiles)
+    .innerJoin(products, eq(products.id, productFiles.productId))
+    .where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspace.id)));
+  const [row] = await db
+    .delete(products)
+    .where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspace.id)))
+    .returning({ id: products.id });
+  if (!row) throw new ApiError(404, "Product not found", "not_found");
+  for (const f of files) {
+    await deleteFile(auth.workspace.id, f.product_files.storedName).catch(() => {});
+  }
+  return { deleted: true };
 });

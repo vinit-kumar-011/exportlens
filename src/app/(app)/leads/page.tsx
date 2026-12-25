@@ -1,161 +1,583 @@
 "use client";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, BrainCircuit, Download, FileUp, GitMerge, MailCheck, Plus, Trash2, Users } from "lucide-react";
-import { api, ApiClientError, download, useApi } from "@/lib/client";
-import { Badge, Button, Card, EmptyState, ErrorState, Modal, Notice, PageHeader, Pagination, SelectField, Tabs, TableSkeleton, Td, Th, useUi } from "@/components/ui";
-import { BuyerBadge, EmailBadge, SourceBadge, StatusBadge } from "@/components/badges";
-import { DuplicateModal, EMPTY_LEAD, LeadForm, type DupMatchView } from "@/components/lead-form";
-import { ImportWizard } from "@/components/import-wizard";
-import { LEAD_STATUSES, REASON_LABEL, SOURCES, BUYER_TYPES, type DupReason } from "@/lib/leads-core";
-import type { LeadRow } from "@/lib/lead-service";
+import { useSearchParams } from "next/navigation";
+import { clsx } from "clsx";
+import {
+  Search, Upload, Download, Trash2, Tags, MailCheck, BrainCircuit, Copy, ChevronLeft, ChevronRight, Plus, X,
+} from "lucide-react";
+import { api, useApi, toast, download } from "@/lib/client";
+import { Card, Button, Badge, DemoBadge, EmptyState, TextField, SelectField, Modal, Notice, PageHeader, Skeleton, LinkButton } from "@/components/ui";
 
-type Page = { rows: LeadRow[]; total: number; page: number; pageSize: number };
-type Product = { id: string; name: string };
-type Group = { leads: LeadRow[]; reasons: DupReason[] };
+type Lead = {
+  id: string; companyName: string | null; contactName: string | null; jobTitle: string | null;
+  website: string | null; email: string | null; phone: string | null;
+  country: string | null; state: string | null; city: string | null;
+  productInterest: string | null; buyerCategory: string | null;
+  sourcePlatform: string | null; status: string; isDemo: boolean; origin: string; createdAt: string;
+};
 
-function LeadsInner() {
-  const sp = useSearchParams();
-  const router = useRouter();
-  const { toast, confirm } = useUi();
-  const [tab, setTab] = useState<"all" | "dups">("all");
-  const [f, setF] = useState({ q: sp.get("q") ?? "", status: sp.get("status") ?? "", emailStatus: "", buyerType: "", source: "", origin: "", sort: "created", dir: "desc" });
+const STATUSES = ["newly_discovered", "pending_validation", "pending_classification", "qualified", "needs_review", "contacted", "replied", "interested", "not_interested", "disqualified"];
+
+export default function LeadsPage() {
+  const searchParams = useSearchParams();
+  const [q, setQ] = useState(searchParams.get("q") || "");
+  const [status, setStatus] = useState("");
+  const [source, setSource] = useState("");
+  const [demo, setDemo] = useState("all");
+  const [sort, setSort] = useState("created");
+  const [dir, setDir] = useState("desc");
   const [page, setPage] = useState(1);
-  const [sel, setSel] = useState<Set<string>>(new Set());
-  const [adding, setAdding] = useState(false);
-  const [importing, setImporting] = useState(sp.get("import") === "1");
-  const [dup, setDup] = useState<{ matches: DupMatchView[]; values: Record<string, string> } | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState("");
-  const [assignOpen, setAssignOpen] = useState(false);
-  const [assignIds, setAssignIds] = useState<Set<string>>(new Set());
-  const [debouncedQ, setDebouncedQ] = useState(f.q);
-  useEffect(() => { const t = setTimeout(() => { setDebouncedQ(f.q); setPage(1); }, 300); return () => clearTimeout(t); }, [f.q]);
-  const qs = useMemo(() => { const p = new URLSearchParams(); Object.entries({ ...f, q: debouncedQ }).forEach(([k, v]) => v && p.set(k, v)); return p.toString(); }, [f, debouncedQ]);
-  const { data, error, loading, reload } = useApi<Page>(`/api/leads?${qs}&page=${page}&pageSize=25`);
-  const { data: prods } = useApi<Product[]>("/api/products");
-  const { data: groups, reload: reloadGroups, loading: gl } = useApi<{ groups: Group[] }>(tab === "dups" ? "/api/leads/duplicates" : null);
-  const setFilter = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => { setF((s) => ({ ...s, [k]: e.target.value })); setPage(1); };
-  const ids = [...sel];
-  const allOnPage = !!data?.rows.length && data.rows.every((r) => sel.has(r.id));
 
-  const saveNew = async (values: Record<string, string>, decision?: string, mergeIntoId?: string) => {
-    try {
-      const r = await api<{ action: string }>("/api/leads", { body: { lead: values, origin: "manual", duplicateDecision: decision, mergeIntoId } });
-      toast("success", r.action === "created" ? "Lead saved" : r.action === "merged" ? "Merged into existing lead" : "Skipped");
-      setAdding(false); setDup(null); reload();
-    } catch (e) {
-      if (e instanceof ApiClientError && e.code === "duplicate_found") { setDup({ matches: e.details as DupMatchView[], values }); return; }
-      throw e;
-    }
+  const [importOpen, setImportOpen] = useState(false);
+  const [dupOpen, setDupOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const qs = useMemo(() => {
+    const p = new URLSearchParams({ page: String(page), pageSize: "20", sort, dir });
+    if (q) p.set("q", q);
+    if (status) p.set("status", status);
+    if (source) p.set("source", source);
+    if (demo !== "all") p.set("demo", demo);
+    return p.toString();
+  }, [q, status, source, demo, sort, dir, page]);
+
+  const { data, loading, error, reload } = useApi<{ items: Lead[]; total: number; page: number; pageSize: number }>(`/api/leads?${qs}`);
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+  const allSelected = !!data?.items.length && data.items.every((l) => selected.has(l.id));
+
+  const toggleAll = () => {
+    if (allSelected) setSelected(new Set());
+    else setSelected(new Set(data?.items.map((l) => l.id) || []));
   };
-  const bulk = async (action: string, extra: Record<string, unknown> = {}, label = action) => {
-    if (!ids.length) return;
+
+  const bulk = async (action: string, extra: Record<string, unknown> = {}) => {
+    if (!selected.size) return;
+    if (action === "delete" && !confirm(`Delete ${selected.size} lead(s)? This cannot be undone.`)) return;
     setBusy(action);
     try {
-      let out: { checked?: number; skippedNoEmail?: number; engine?: string; succeeded?: number; failed?: number; updated?: number; deleted?: number } = {};
-      if (action === "classify") {
-        const agg = { succeeded: 0, failed: 0, engine: "" };
-        for (let i = 0; i < ids.length; i += 25) {
-          const r = await api<typeof agg>("/api/leads/bulk", { body: { action, ids: ids.slice(i, i + 25), ...extra } });
-          agg.succeeded += r.succeeded; agg.failed += r.failed; agg.engine = r.engine;
-        }
-        out = agg;
-        toast(agg.failed ? "error" : "success", `Classified ${agg.succeeded} lead(s) with ${agg.engine === "gemini" ? "Gemini AI" : "rules-based fallback (not AI)"}${agg.failed ? `; ${agg.failed} failed` : ""}`);
+      const res = await api<{ succeeded?: number; failed?: number; results?: { ok: boolean }[] }>("/api/leads/bulk", {
+        body: { action, ids: [...selected], ...extra },
+      });
+      if (action === "validate") {
+        const ok = res.results?.filter((r) => r.ok).length || 0;
+        toast("ok", `Validated ${ok} email(s)`);
+      } else if (action === "classify") {
+        const ok = res.results?.filter((r) => r.ok).length || 0;
+        toast("ok", `Classified ${ok} lead(s)`);
+      } else if (action === "delete") {
+        toast("ok", "Leads deleted");
       } else {
-        out = await api("/api/leads/bulk", { body: { action, ids, ...extra } });
-        if (action === "verify") toast("success", `Verified ${out.checked} email(s)${out.skippedNoEmail ? `; ${out.skippedNoEmail} lead(s) had no email` : ""}`);
-        else toast("success", `${label} complete`);
+        toast("ok", "Status updated");
       }
-      if (action === "delete" || action === "status") setSel(new Set());
+      setSelected(new Set());
       reload();
-    } catch (e) { toast("error", (e as Error).message); } finally { setBusy(""); }
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const mergeGroup = async (g: Group) => {
-    const [keep, ...rest] = g.leads;
-    if (!(await confirm({ title: "Merge duplicate records?", message: `Keep "${keep.companyName}" and merge ${rest.length} duplicate(s) into it. Empty fields are filled, history and messages are moved.`, confirmLabel: "Merge" }))) return;
-    try { await api("/api/leads/duplicates", { body: { keepId: keep.id, mergeIds: rest.map((r) => r.id) } }); toast("success", "Records merged"); reloadGroups(); reload(); } catch (e) { toast("error", (e as Error).message); }
+
+  const exportCsv = async () => {
+    try {
+      const csv = await api<string>(`/api/leads/export${status ? `?status=${status}` : ""}`);
+      download(`leads-export.csv`, csv);
+      toast("ok", "Export downloaded");
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    }
   };
-  const sortBtn = (k: string, label: string) => (
-    <button className="inline-flex items-center gap-1 hover:text-fg" onClick={() => setF((s) => ({ ...s, sort: k, dir: s.sort === k && s.dir === "desc" ? "asc" : "desc" }))}>
-      {label}{f.sort === k && (f.dir === "desc" ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />)}
-    </button>
-  );
-  const exportCsv = () => { const p = new URLSearchParams(qs); window.location.href = `/api/leads/export?${p.toString()}`; };
 
   return (
     <div>
-      <PageHeader title="Lead Database" subtitle="Your buyer CRM: search, filter, validate, classify, qualify and export prospects."
-        actions={<><Button onClick={exportCsv}><Download className="size-4" />Export CSV</Button><Button onClick={() => setImporting(true)}><FileUp className="size-4" />Import</Button><Button variant="primary" onClick={() => setAdding(true)}><Plus className="size-4" />Add lead</Button></>} />
-      <Tabs value={tab} onChange={setTab} tabs={[["all", "All leads"], ["dups", "Duplicate review"]]} />
-      {tab === "all" ? (
-        <Card>
-          <div className="grid gap-2 border-b p-3 sm:grid-cols-2 lg:grid-cols-6">
-            <input aria-label="Search leads" className="input lg:col-span-2" placeholder="Search company, contact, email, city…" value={f.q} onChange={setFilter("q")} />
-            <select aria-label="Status" className="input" value={f.status} onChange={setFilter("status")}><option value="">All statuses</option>{LEAD_STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-            <select aria-label="Email status" className="input" value={f.emailStatus} onChange={setFilter("emailStatus")}><option value="">All email statuses</option>{["valid", "invalid", "risky", "disposable", "unknown", "pending"].map((s) => <option key={s} value={s}>{s}</option>)}</select>
-            <select aria-label="Buyer type" className="input" value={f.buyerType} onChange={setFilter("buyerType")}><option value="">All buyer types</option>{BUYER_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}<option value="unclassified">Unclassified</option></select>
-            <select aria-label="Data origin" className="input" value={f.origin} onChange={setFilter("origin")}><option value="">Real + demo data</option><option value="real">Real data only</option><option value="demo">Demo data only</option></select>
-            <select aria-label="Source" className="input" value={f.source} onChange={setFilter("source")}><option value="">All sources</option>{SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      <PageHeader
+        title="Lead Database"
+        subtitle="Search, filter, validate, classify and export your buyer prospects."
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => setCreateOpen(true)}><Plus className="size-4" /> Add lead</Button>
+            <Button onClick={() => setImportOpen(true)}><Upload className="size-4" /> Import</Button>
+            <Button onClick={() => setDupOpen(true)}><Copy className="size-4" /> Duplicates</Button>
+            <Button onClick={exportCsv}><Download className="size-4" /> Export CSV</Button>
           </div>
-          {sel.size > 0 && (
-            <div className="flex flex-wrap items-center gap-2 border-b bg-accent-soft px-3 py-2 text-sm">
-              <b>{sel.size} selected</b>
-              <Button size="sm" loading={busy === "verify"} onClick={() => bulk("verify", {}, "Verification")}><MailCheck className="size-3.5" />Validate emails</Button>
-              <Button size="sm" loading={busy === "classify"} onClick={() => bulk("classify")}><BrainCircuit className="size-3.5" />Classify</Button>
-              <select aria-label="Bulk status" className="input !w-auto !py-1" value="" onChange={(e) => e.target.value && bulk("status", { status: e.target.value }, "Status update")}><option value="">Set status…</option>{LEAD_STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-              <Button size="sm" onClick={() => { setAssignIds(new Set()); setAssignOpen(true); }}>Associate products</Button>
-              <Button size="sm" variant="danger" onClick={async () => { if (await confirm({ title: `Delete ${sel.size} lead(s)?`, message: "This permanently removes the leads and their verification, classification and outreach history.", confirmLabel: "Delete", danger: true })) bulk("delete", {}, "Delete"); }}><Trash2 className="size-3.5" />Delete</Button>
-              <button className="ml-auto text-xs underline" onClick={() => setSel(new Set())}>Clear</button>
-            </div>
-          )}
-          {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <TableSkeleton rows={8} cols={6} /> : !data?.rows.length ? (
-            <EmptyState icon={<Users className="size-5" />} title={qs.replace(/sort=\w+&dir=\w+&?/, "") ? "No leads match these filters" : "No leads yet"} text="Add a lead manually, import a CSV, or record prospects from the Discover workspace." action={<div className="flex gap-2"><Button variant="primary" onClick={() => setAdding(true)}>Add lead</Button><Link href="/discover"><Button>Go to Discover</Button></Link></div>} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead><tr className="border-b bg-surface-2/50">
-                  <Th className="w-8"><input type="checkbox" aria-label="Select all on page" checked={allOnPage} onChange={() => setSel((s) => { const n = new Set(s); data.rows.forEach((r) => (allOnPage ? n.delete(r.id) : n.add(r.id))); return n; })} /></Th>
-                  <Th>{sortBtn("company", "Company")}</Th><Th>Contact</Th><Th>{sortBtn("city", "Location")}</Th><Th>Email</Th><Th>Buyer type</Th><Th>{sortBtn("confidence", "Conf.")}</Th><Th>{sortBtn("status", "Status")}</Th><Th>Source</Th>
-                </tr></thead>
-                <tbody>{data.rows.map((l) => (
-                  <tr key={l.id} className={`border-b last:border-0 hover:bg-surface-2/60 ${sel.has(l.id) ? "bg-accent-soft/50" : ""}`}>
-                    <Td><input type="checkbox" aria-label={`Select ${l.companyName}`} checked={sel.has(l.id)} onChange={() => setSel((s) => { const n = new Set(s); if (n.has(l.id)) n.delete(l.id); else n.add(l.id); return n; })} /></Td>
-                    <Td><Link href={`/leads/${l.id}`} className="font-medium hover:text-accent">{l.companyName}</Link>{l.needsReview && <Badge tone="violet">Review</Badge>}<div className="text-xs text-muted">{l.website}</div></Td>
-                    <Td>{l.contactName ?? "—"}<div className="text-xs text-muted">{l.jobTitle}</div></Td>
-                    <Td className="text-muted">{[l.city, l.state].filter(Boolean).join(", ") || "—"}</Td>
-                    <Td><div className="text-xs">{l.email ?? "—"}</div>{l.email && <EmailBadge status={l.emailStatus} />}</Td>
-                    <Td><BuyerBadge type={l.buyerType} /></Td><Td className="tabular text-muted">{l.classificationConfidence != null ? `${Math.round(l.classificationConfidence * 100)}%` : "—"}</Td>
-                    <Td><StatusBadge status={l.status} /></Td><Td><SourceBadge origin={l.dataOrigin} source={l.sourcePlatform} /></Td>
-                  </tr>
-                ))}</tbody>
-              </table>
-            </div>
-          )}
-          {data && <Pagination page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />}
-        </Card>
-      ) : (
-        <Card>
-          {gl || !groups ? <TableSkeleton rows={3} cols={3} /> : groups.groups.length === 0 ? <EmptyState icon={<GitMerge className="size-5" />} title="No duplicates detected" text="Duplicates are detected by normalized email, website domain, and company name + location." /> : (
-            <ul className="divide-y">{groups.groups.map((g, i) => (
-              <li key={i} className="p-4"><div className="mb-2 flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap gap-1">{g.reasons.map((r) => <Badge key={r} tone="warn">{REASON_LABEL[r]}</Badge>)}</div><Button size="sm" variant="primary" onClick={() => mergeGroup(g)}><GitMerge className="size-3.5" />Merge into first record</Button></div>
-                <div className="grid gap-2 md:grid-cols-2">{g.leads.map((l, j) => (<Link key={l.id} href={`/leads/${l.id}`} className="rounded-lg border p-3 hover:bg-surface-2"><p className="text-sm font-medium">{l.companyName} {j === 0 && <Badge tone="accent">Kept</Badge>} {l.isDemo && <Badge tone="warn">DEMO</Badge>}</p><p className="text-xs text-muted">{[l.contactName, l.email, l.website, [l.city, l.state].filter(Boolean).join(", ")].filter(Boolean).join(" · ")}</p></Link>))}</div></li>
-            ))}</ul>
-          )}
+        }
+      />
+
+      {/* Filters */}
+      <Card className="mb-4 p-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-48 flex-1">
+            <TextField
+              placeholder="Search company, contact, email, city…"
+              value={q}
+              onChange={(e) => { setQ(e.target.value); setPage(1); }}
+            />
+          </div>
+          <SelectField value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="w-44">
+            <option value="">All statuses</option>
+            {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+          </SelectField>
+          <SelectField value={source} onChange={(e) => { setSource(e.target.value); setPage(1); }} className="w-40">
+            <option value="">All sources</option>
+            {["linkedin", "google", "importyeti", "trade_show", "exhibitor", "alibaba", "indiamart", "csv", "manual", "demo", "api", "other"].map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </SelectField>
+          <SelectField value={demo} onChange={(e) => { setDemo(e.target.value); setPage(1); }} className="w-36">
+            <option value="all">All records</option>
+            <option value="real">Real only</option>
+            <option value="demo">Demo only</option>
+          </SelectField>
+          <SelectField value={`${sort}_${dir}`} onChange={(e) => { const [s, d] = e.target.value.split("_"); setSort(s); setDir(d); }} className="w-44">
+            <option value="created_desc">Newest first</option>
+            <option value="created_asc">Oldest first</option>
+            <option value="company_asc">Company A→Z</option>
+            <option value="company_desc">Company Z→A</option>
+            <option value="discovered_desc">Recently discovered</option>
+          </SelectField>
+        </div>
+      </Card>
+
+      {/* Bulk bar */}
+      {!!selected.size && (
+        <Card className="mb-4 flex flex-wrap items-center gap-2 border-[var(--color-accent)]/40 p-3">
+          <span className="mr-2 text-sm font-medium">{selected.size} selected</span>
+          <Button size="sm" onClick={() => bulk("validate")} loading={busy === "validate"}>
+            <MailCheck className="size-3.5" /> Validate emails
+          </Button>
+          <Button size="sm" onClick={() => bulk("classify")} loading={busy === "classify"}>
+            <BrainCircuit className="size-3.5" /> Classify
+          </Button>
+          <SelectField
+            className="w-44"
+            value=""
+            onChange={(e) => e.target.value && bulk("setStatus", { status: e.target.value })}
+          >
+            <option value="">Set status…</option>
+            {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+          </SelectField>
+          <Button size="sm" variant="danger" onClick={() => bulk("delete")} loading={busy === "delete"}>
+            <Trash2 className="size-3.5" /> Delete
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+            <X className="size-3.5" /> Clear
+          </Button>
         </Card>
       )}
 
-      <Modal open={adding} onClose={() => setAdding(false)} title="Add lead" size="lg"><LeadForm initial={EMPTY_LEAD} submitLabel="Save lead" onSubmit={(v) => saveNew(v)} onCancel={() => setAdding(false)} /></Modal>
-      <DuplicateModal matches={dup?.matches ?? null} onClose={() => setDup(null)} onDecide={async (d, id) => { if (d === "skip") { setDup(null); return; } try { await saveNew(dup!.values, d, id); } catch (e) { toast("error", (e as Error).message); } }} />
-      <ImportWizard open={importing} onClose={() => { setImporting(false); router.replace("/leads"); }} onDone={reload} />
-      <Modal open={assignOpen} onClose={() => setAssignOpen(false)} title="Associate products with selected leads" size="sm"
-        footer={<><Button onClick={() => setAssignOpen(false)}>Cancel</Button><Button variant="primary" disabled={!assignIds.size} onClick={async () => { await bulk("assign_products", { productIds: [...assignIds] }, "Association"); setAssignOpen(false); }}>Associate</Button></>}>
-        {!prods?.length ? <Notice>No products yet. Add products in Products &amp; Catalogues first.</Notice> : <ul className="space-y-1">{prods.map((p) => <li key={p.id}><label className="flex cursor-pointer items-center gap-2 rounded-md p-2 hover:bg-surface-2"><input type="checkbox" checked={assignIds.has(p.id)} onChange={() => setAssignIds((s) => { const n = new Set(s); if (n.has(p.id)) n.delete(p.id); else n.add(p.id); return n; })} />{p.name}</label></li>)}</ul>}
-      </Modal>
+      {error && <div className="mb-4"><Notice tone="bad">{error}</Notice></div>}
+
+      <Card>
+        {loading ? (
+          <div className="space-y-2 p-4">
+            {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-12" />)}
+          </div>
+        ) : !data?.items.length ? (
+          <EmptyState
+            title="No leads match"
+            text="Adjust your filters, import a CSV, or add leads manually."
+            action={<div className="flex gap-2"><Button variant="primary" onClick={() => setImportOpen(true)}>Import CSV</Button><LinkButton href="/discover">Discover buyers</LinkButton></div>}
+          />
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-[var(--color-border)] text-left text-xs text-[var(--color-muted)]">
+                    <th className="px-3 py-2.5">
+                      <input type="checkbox" checked={allSelected} onChange={toggleAll} className="accent-[var(--color-accent)]" />
+                    </th>
+                    <th className="px-3 py-2.5 font-medium">Company / Contact</th>
+                    <th className="px-3 py-2.5 font-medium">Email</th>
+                    <th className="px-3 py-2.5 font-medium">Location</th>
+                    <th className="px-3 py-2.5 font-medium">Source</th>
+                    <th className="px-3 py-2.5 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.items.map((l) => (
+                    <tr key={l.id} className="border-b border-[var(--color-border)]/60 last:border-0 hover:bg-[var(--color-surface-2)]/50">
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(l.id)}
+                          onChange={() => {
+                            const next = new Set(selected);
+                            next.has(l.id) ? next.delete(l.id) : next.add(l.id);
+                            setSelected(next);
+                          }}
+                          className="accent-[var(--color-accent)]"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Link href={`/leads/${l.id}`} className="flex items-center gap-2 font-medium hover:text-[var(--color-accent)]">
+                          {l.companyName || l.contactName || "—"} {l.isDemo && <DemoBadge />}
+                        </Link>
+                        <span className="text-xs text-[var(--color-muted)]">{l.contactName}{l.jobTitle ? ` · ${l.jobTitle}` : ""}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs">{l.email || <span className="text-[var(--color-muted)]">—</span>}</td>
+                      <td className="px-3 py-2.5 text-xs text-[var(--color-muted)]">{[l.city, l.state].filter(Boolean).join(", ") || l.country || "—"}</td>
+                      <td className="px-3 py-2.5 text-xs text-[var(--color-muted)]">{l.sourcePlatform || "—"}</td>
+                      <td className="px-3 py-2.5"><Badge value={l.status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination */}
+            <div className="flex items-center justify-between border-t border-[var(--color-border)] px-4 py-2.5 text-xs text-[var(--color-muted)]">
+              <span>
+                {data.total} total · page {data.page} of {totalPages}
+              </span>
+              <div className="flex gap-1">
+                <Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                  <ChevronLeft className="size-3.5" /> Prev
+                </Button>
+                <Button size="sm" variant="ghost" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>
+                  Next <ChevronRight className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+          </>
+        )}
+      </Card>
+
+      <ImportModal open={importOpen} onClose={() => setImportOpen(false)} onDone={() => { setImportOpen(false); reload(); }} />
+      <DuplicatesModal open={dupOpen} onClose={() => setDupOpen(false)} onDone={() => { setDupOpen(false); reload(); }} />
+      <CreateModal open={createOpen} onClose={() => setCreateOpen(false)} onDone={() => { setCreateOpen(false); reload(); }} />
     </div>
   );
 }
 
-export default function LeadsPage() {
-  return <Suspense fallback={<TableSkeleton />}><LeadsInner /></Suspense>;
+/* ---------------- Import modal ---------------- */
+type ParsedRow = {
+  rowNumber: number;
+  data: Record<string, string>;
+  errors: string[];
+  duplicateReasons: string[];
+};
+type Preview = {
+  headers: string[];
+  mapping: Record<string, string | null>;
+  rows: ParsedRow[];
+  total: number;
+  validCount: number;
+  errorCount: number;
+  duplicateCount: number;
+};
+
+function ImportModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const [format, setFormat] = useState<"csv" | "paste" | "json">("csv");
+  const [content, setContent] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [mapping, setMapping] = useState<Record<string, string | null>>({});
+  const [decisions, setDecisions] = useState<Record<number, "create" | "skip" | "merge">>({});
+  const [skipDupes, setSkipDupes] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [summary, setSummary] = useState<Record<string, number> | null>(null);
+  const [err, setErr] = useState("");
+
+  const FIELDS = ["", "companyName", "contactName", "jobTitle", "website", "email", "phone", "country", "state", "city", "productInterest", "buyerCategory", "sourcePlatform", "sourceUrl", "notes"];
+
+  const runPreview = async () => {
+    setBusy(true); setErr("");
+    try {
+      const res = await api<Preview>("/api/leads/import", { body: { mode: "preview", format, content, mapping: Object.keys(mapping).length ? mapping : undefined } });
+      setPreview(res);
+      setMapping(res.mapping);
+      const d: Record<number, "create" | "skip" | "merge"> = {};
+      res.rows.forEach((r) => { d[r.rowNumber] = r.errors.length ? "skip" : "create"; });
+      setDecisions(d);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    setBusy(true); setErr("");
+    try {
+      const res = await api<{ summary: Record<string, number> }>("/api/leads/import", {
+        body: {
+          mode: "save", format, content, mapping,
+          decisions: Object.entries(decisions).map(([rowNumber, action]) => ({ rowNumber: Number(rowNumber), action })),
+          skipDuplicates: skipDupes,
+        },
+      });
+      setSummary(res.summary);
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onFile = async (file: File) => {
+    setContent(await file.text());
+    setPreview(null);
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Import leads" width="max-w-3xl">
+      <div className="space-y-3">
+        <div className="flex gap-2">
+          {(["csv", "paste", "json"] as const).map((f) => (
+            <Button key={f} size="sm" variant={format === f ? "primary" : "secondary"} onClick={() => { setFormat(f); setPreview(null); }}>
+              {f === "csv" ? "CSV upload" : f === "paste" ? "Copy-paste" : "JSON"}
+            </Button>
+          ))}
+        </div>
+
+        {format === "csv" && (
+          <div>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
+              className="block w-full text-sm text-[var(--color-muted)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--color-surface-2)] file:px-3 file:py-1.5 file:text-sm file:font-medium"
+            />
+            <p className="mt-1 text-xs text-[var(--color-muted)]">Expected columns: company, contact, email, website, phone, city, state, country… (mapping editable below)</p>
+          </div>
+        )}
+        {format === "paste" && (
+          <textarea
+            rows={5}
+            placeholder={"companyName,contactName,email,city,state\nAcme Imports,Jane,jane@acme.com,Houston,Texas"}
+            value={content}
+            onChange={(e) => { setContent(e.target.value); setPreview(null); }}
+            className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs outline-none focus:border-[var(--color-accent)]"
+          />
+        )}
+        {format === "json" && (
+          <textarea
+            rows={5}
+            placeholder='[{"companyName":"Acme","email":"jane@acme.com","city":"Houston"}]'
+            value={content}
+            onChange={(e) => { setContent(e.target.value); setPreview(null); }}
+            className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs outline-none focus:border-[var(--color-accent)]"
+          />
+        )}
+
+        {err && <Notice tone="bad">{err}</Notice>}
+
+        {!preview ? (
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button variant="primary" onClick={runPreview} loading={busy} disabled={!content.trim()}>Preview import</Button>
+          </div>
+        ) : (
+          <>
+            {/* Column mapping */}
+            <div className="rounded-lg border border-[var(--color-border)] p-3">
+              <p className="mb-2 text-xs font-semibold">Column mapping</p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {Object.keys(preview.mapping).map((header) => (
+                  <label key={header} className="text-[11px] text-[var(--color-muted)]">
+                    <span className="block truncate">{header}</span>
+                    <select
+                      value={mapping[header] || ""}
+                      onChange={(e) => setMapping({ ...mapping, [header]: e.target.value || null })}
+                      className="mt-0.5 w-full rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-1 text-xs"
+                    >
+                      {FIELDS.map((f) => <option key={f} value={f}>{f || "— ignore —"}</option>)}
+                    </select>
+                  </label>
+                ))}
+              </div>
+              <Button size="sm" className="mt-2" onClick={runPreview} loading={busy}>Re-run preview</Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="text-[var(--color-muted)]">
+                {preview.total} rows · <b className="text-[var(--color-accent)]">{preview.validCount} valid</b> ·{" "}
+                <b className="text-[var(--color-danger)]">{preview.errorCount} errors</b> ·{" "}
+                <b className="text-[var(--color-warn)]">{preview.duplicateCount} duplicates</b>
+              </span>
+              <label className="flex items-center gap-1.5">
+                <input type="checkbox" checked={skipDupes} onChange={(e) => setSkipDupes(e.target.checked)} className="accent-[var(--color-accent)]" />
+                Auto-skip duplicates
+              </label>
+            </div>
+
+            <div className="max-h-64 overflow-y-auto rounded-lg border border-[var(--color-border)]">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-[var(--color-surface-2)]">
+                  <tr className="text-left text-[var(--color-muted)]">
+                    <th className="px-2 py-1.5 font-medium">#</th>
+                    <th className="px-2 py-1.5 font-medium">Company</th>
+                    <th className="px-2 py-1.5 font-medium">Email</th>
+                    <th className="px-2 py-1.5 font-medium">Issues</th>
+                    <th className="px-2 py-1.5 font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.rows.map((r) => (
+                    <tr key={r.rowNumber} className="border-t border-[var(--color-border)]/60">
+                      <td className="px-2 py-1.5 text-[var(--color-muted)]">{r.rowNumber}</td>
+                      <td className="px-2 py-1.5">{r.data.companyName || "—"}</td>
+                      <td className="px-2 py-1.5">{r.data.email || "—"}</td>
+                      <td className="px-2 py-1.5">
+                        {r.errors.length > 0 && <span className="text-[var(--color-danger)]">{r.errors.join("; ")}</span>}
+                        {r.duplicateReasons.length > 0 && (
+                          <span className="text-[var(--color-warn)]">duplicate: {r.duplicateReasons.join(", ")}</span>
+                        )}
+                        {!r.errors.length && !r.duplicateReasons.length && <span className="text-[var(--color-muted)]">ok</span>}
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <select
+                          value={decisions[r.rowNumber]}
+                          onChange={(e) => setDecisions({ ...decisions, [r.rowNumber]: e.target.value as "create" | "skip" | "merge" })}
+                          disabled={!!r.errors.length}
+                          className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1 py-0.5 text-xs"
+                        >
+                          <option value="create">create</option>
+                          <option value="skip">skip</option>
+                          <option value="merge">merge</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={onClose}>Cancel</Button>
+              <Button variant="primary" onClick={save} loading={busy}>
+                Save {Object.values(decisions).filter((d) => d === "create").length} record(s)
+              </Button>
+            </div>
+          </>
+        )}
+
+        {summary && (
+          <Notice tone="ok">
+            Import complete: {summary.created} created, {summary.skipped} skipped, {summary.merged} merged, {summary.rejected} rejected.
+          </Notice>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/* ---------------- Duplicates modal ---------------- */
+type DupGroup = { leads: Lead[]; reasons: string[] };
+
+function DuplicatesModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const { data, loading, reload } = useApi<{ groups: DupGroup[] }>(open ? "/api/leads/duplicates" : null);
+  const [busy, setBusy] = useState(false);
+
+  const merge = async (group: DupGroup) => {
+    if (group.leads.length < 2) return;
+    const keep = group.leads[0];
+    if (!confirm(`Merge ${group.leads.length - 1} record(s) into "${keep.companyName || keep.email}"?`)) return;
+    setBusy(true);
+    try {
+      await api("/api/leads/duplicates", { body: { keepId: keep.id, mergeIds: group.leads.slice(1).map((l) => l.id) } });
+      toast("ok", "Duplicates merged");
+      reload();
+      onDone();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Duplicate review" width="max-w-3xl">
+      {loading ? (
+        <div className="space-y-2">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-16" />)}</div>
+      ) : !data?.groups.length ? (
+        <EmptyState title="No duplicates found" text="Leads are matched on normalised email, website domain, and company + location." />
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs text-[var(--color-muted)]">{data.groups.length} potential duplicate group(s). Review before merging — merged notes are concatenated.</p>
+          {data.groups.map((g, i) => (
+            <div key={i} className="rounded-lg border border-[var(--color-border)] p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--color-warn)]">Matched on: {g.reasons.join(", ").replace(/_/g, " ")}</span>
+                <Button size="sm" variant="primary" loading={busy} onClick={() => merge(g)}>Merge into first</Button>
+              </div>
+              {g.leads.map((l) => (
+                <div key={l.id} className="flex items-center justify-between border-t border-[var(--color-border)]/60 py-1.5 text-xs">
+                  <div>
+                    <Link href={`/leads/${l.id}`} className="font-medium hover:text-[var(--color-accent)]">{l.companyName || "—"}</Link>
+                    <span className="ml-2 text-[var(--color-muted)]">{l.email || "no email"} · {[l.city, l.state].filter(Boolean).join(", ")}</span>
+                  </div>
+                  <Badge value={l.status} />
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ---------------- Create modal ---------------- */
+function CreateModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const empty = { companyName: "", contactName: "", jobTitle: "", website: "", email: "", phone: "", country: "United States", state: "", city: "", productInterest: "", buyerCategory: "", sourcePlatform: "manual", sourceUrl: "", notes: "" };
+  const [f, setF] = useState(empty);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api("/api/leads", { body: f });
+      toast("ok", "Lead created");
+      setF(empty);
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Add lead manually">
+      <div className="grid grid-cols-2 gap-3">
+        <TextField label="Company *" value={f.companyName} onChange={set("companyName")} className="col-span-2" />
+        <TextField label="Contact name" value={f.contactName} onChange={set("contactName")} />
+        <TextField label="Job title" value={f.jobTitle} onChange={set("jobTitle")} />
+        <TextField label="Email" type="email" value={f.email} onChange={set("email")} />
+        <TextField label="Phone" value={f.phone} onChange={set("phone")} />
+        <TextField label="Website" value={f.website} onChange={set("website")} className="col-span-2" placeholder="https://…" />
+        <TextField label="City" value={f.city} onChange={set("city")} />
+        <TextField label="State" value={f.state} onChange={set("state")} placeholder="Texas" />
+        <TextField label="Country" value={f.country} onChange={set("country")} />
+        <TextField label="Product interest" value={f.productInterest} onChange={set("productInterest")} />
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">Buyer category</span>
+          <select value={f.buyerCategory} onChange={set("buyerCategory")} className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm">
+            {["", "Importer", "Wholesaler", "Distributor", "Retailer", "Retail Chain", "Sourcing Company", "Import-Export", "Consumer", "Other"].map((c) => <option key={c} value={c}>{c || "— select —"}</option>)}
+          </select>
+        </label>
+        <TextField label="Source URL" value={f.sourceUrl} onChange={set("sourceUrl")} className="col-span-2" />
+        <textarea
+          rows={3}
+          placeholder="Research notes…"
+          value={f.notes}
+          onChange={set("notes")}
+          className="col-span-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm outline-none focus:border-[var(--color-accent)]"
+        />
+      </div>
+      {err && <div className="mt-3"><Notice tone="bad">{err}</Notice></div>}
+      <div className="mt-4 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" onClick={submit} loading={busy}>Create lead</Button>
+      </div>
+    </Modal>
+  );
 }

@@ -1,37 +1,43 @@
-export type EmailStatus = "valid" | "invalid" | "risky" | "disposable" | "unknown" | "pending";
+/** Email syntax validation + disposable-domain detection (no network). */
 
-export function validateEmailSyntax(email: string): { ok: true; local: string; domain: string } | { ok: false; reason: string } {
-  const e = email.trim();
-  if (!e) return { ok: false, reason: "Email is empty" };
-  if (e.length > 254) return { ok: false, reason: "Email is longer than 254 characters" };
-  const at = e.lastIndexOf("@");
-  if (at < 1 || e.indexOf("@") !== at) return { ok: false, reason: "Email must contain exactly one @ with text before it" };
-  const local = e.slice(0, at);
-  const domain = e.slice(at + 1).toLowerCase();
-  if (local.length > 64) return { ok: false, reason: "Local part is longer than 64 characters" };
-  if (!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)) return { ok: false, reason: "Local part contains invalid characters" };
-  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return { ok: false, reason: "Local part has misplaced dots" };
-  const domainCheck = validateDomain(domain);
-  if (!domainCheck.ok) return domainCheck;
-  return { ok: true, local, domain };
-}
+const DISPOSABLE = new Set([
+  "mailinator.com", "guerrillamail.com", "tempmail.com", "temp-mail.org", "10minutemail.com",
+  "yopmail.com", "trashmail.com", "sharklasers.com", "getnada.com", "throwawaymail.com",
+  "fakeinbox.com", "discard.email", "maildrop.cc", "guerrillamailblock.com", "tmail.ws",
+]);
 
-export function validateDomain(domain: string): { ok: true } | { ok: false; reason: string } {
-  if (!domain || domain.length > 253) return { ok: false, reason: "Domain is missing or too long" };
-  const labels = domain.split(".");
-  if (labels.length < 2) return { ok: false, reason: "Domain must include a top-level domain" };
-  for (const l of labels) {
-    if (!l || l.length > 63 || !/^[a-z0-9-]+$/i.test(l) || l.startsWith("-") || l.endsWith("-")) {
-      return { ok: false, reason: `Domain label "${l}" is invalid` };
-    }
-  }
-  if (!/^[a-z]{2,}$/i.test(labels[labels.length - 1]) && !/^xn--/i.test(labels[labels.length - 1])) {
-    return { ok: false, reason: "Top-level domain is invalid" };
-  }
-  return { ok: true };
-}
+const ROLE_ACCOUNTS = new Set([
+  "info", "sales", "support", "admin", "contact", "hello", "office", "billing",
+  "help", "team", "service", "noreply", "no-reply", "marketing", "jobs", "careers",
+]);
 
-export const isSendableEmailStatus = (s: string) => s === "valid" || s === "risky" || s === "unknown";
-export const EMAIL_STATUS_LABEL: Record<string, string> = {
-  valid: "Valid", invalid: "Invalid", risky: "Risky", disposable: "Disposable", unknown: "Unknown", pending: "Pending verification",
+export type SyntaxResult = {
+  valid: boolean;
+  reason?: string;
+  local?: string;
+  domain?: string;
+  isRoleAccount?: boolean;
+  isDisposable?: boolean;
 };
+
+export function checkEmailSyntax(email: string): SyntaxResult {
+  const trimmed = (email || "").trim().toLowerCase();
+  if (!trimmed) return { valid: false, reason: "Empty address" };
+  if (trimmed.length > 254) return { valid: false, reason: "Address too long" };
+  if (trimmed.includes("..")) return { valid: false, reason: "Consecutive dots" };
+  const m = /^([a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*)@([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)$/.exec(trimmed);
+  if (!m) return { valid: false, reason: "Invalid syntax" };
+  const [, local, domain] = m;
+  if (local.length > 64) return { valid: false, reason: "Local part too long" };
+  return {
+    valid: true,
+    local,
+    domain,
+    isRoleAccount: ROLE_ACCOUNTS.has(local),
+    isDisposable: DISPOSABLE.has(domain),
+  };
+}
+
+export function normalizeEmail(email: string): string {
+  return (email || "").trim().toLowerCase();
+}

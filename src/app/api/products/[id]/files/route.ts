@@ -1,24 +1,53 @@
-import { and, eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
 import { products, productFiles } from "@/db/schema";
-import { ApiError, notFound, route } from "@/lib/api";
+import { ApiError, route } from "@/lib/api";
+import { storeFile, MAX_FILE_SIZE } from "@/lib/storage";
 import { logActivity } from "@/lib/activity";
-import { rateLimit } from "@/lib/rate-limit";
-import { safeFilename, storage, validateUpload } from "@/lib/storage";
 
-export const POST = route<{ id: string }>(async ({ req, auth, params }) => {
-  rateLimit(`upload:${auth.workspaceId}`, 30, 60_000);
-  const [p] = await db.select().from(products).where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspaceId)));
-  if (!p) throw notFound("Product");
-  const form = await req.formData().catch(() => null);
-  const file = form?.get("file");
-  const kind = form?.get("kind");
-  if (!(file instanceof File)) throw new ApiError(400, "A file is required", "invalid_file");
-  if (kind !== "catalogue_pdf" && kind !== "image") throw new ApiError(400, "kind must be catalogue_pdf or image", "invalid_file");
-  const buf = Buffer.from(await file.arrayBuffer());
-  const { mimeType } = validateUpload(kind, buf);
-  const storageKey = await storage.put(auth.workspaceId, buf);
-  const [row] = await db.insert(productFiles).values({ workspaceId: auth.workspaceId, productId: p.id, kind, filename: safeFilename(file.name), mimeType, size: buf.length, storageKey }).returning();
-  await logActivity(db, { workspaceId: auth.workspaceId, userId: auth.userId }, "product", "file_uploaded", `Uploaded ${kind === "catalogue_pdf" ? "catalogue PDF" : "image"} "${row.filename}" for ${p.name}`);
-  return { id: row.id, filename: row.filename, kind: row.kind, size: row.size };
+/** POST /api/products/[id]/files — multipart upload of a catalogue PDF or product image. */
+export const POST = route(async ({ req, params, auth }) => {
+  const [product] = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspace.id)))
+    .limit(1);
+  if (!product) throw new ApiError(404, "Product not found", "not_found");
+
+  const form = await req.formData();
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new ApiError(400, "No file provided", "validation");
+  if (file.size > MAX_FILE_SIZE) throw new ApiError(413, "File exceeds 15 MB limit", "too_large");
+
+  const bytes = Buffer.from(await file.arrayBuffer());
+  let stored;
+  try {
+    stored = await storeFile(auth.workspace.id, file.name, file.type, bytes);
+  } catch (e) {
+    throw new ApiError(400, (e as Error).message, "invalid_file");
+  }
+
+  const kind = file.type === "application/pdf" ? "pdf" : "image";
+  const [row] = await db
+    .insert(productFiles)
+    .values({
+      productId: product.id,
+      filename: file.name.slice(0, 300),
+      storedName: stored.storedName,
+      mimeType: file.type,
+      size: stored.size,
+      kind,
+    })
+    .returning();
+  await logActivity(auth.workspace.id, "product.file", `Uploaded ${kind} "${row.filename}" to ${product.name}`);
+  return row;
+});
+
+export const GET = route(async ({ params, auth }) => {
+  const rows = await db
+    .select()
+    .from(productFiles)
+    .innerJoin(products, eq(products.id, productFiles.productId))
+    .where(and(eq(products.id, params.id), eq(products.workspaceId, auth.workspace.id)));
+  return { items: rows.map((r) => r.product_files) };
 });

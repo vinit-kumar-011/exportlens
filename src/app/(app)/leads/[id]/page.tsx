@@ -1,97 +1,426 @@
 "use client";
-import Link from "next/link";
-import { use, useState } from "react";
-import { useRouter } from "next/navigation";
-import { ArrowLeft, Edit3, ExternalLink, Mail, MailCheck, Trash2, X } from "lucide-react";
-import { api, ApiClientError, fmtDate, fmtDateTime, useApi } from "@/lib/client";
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Modal, Notice, Skeleton, useUi } from "@/components/ui";
-import { BuyerBadge, EmailBadge, SourceBadge, StatusBadge } from "@/components/badges";
-import { DuplicateModal, LeadForm, type DupMatchView } from "@/components/lead-form";
-import { ClassificationPanel } from "@/components/classification-panel";
-import { LEAD_STATUSES, REASON_LABEL, sourceLabel } from "@/lib/leads-core";
-import type { getLeadDetail } from "@/lib/lead-service";
+import { useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { clsx } from "clsx";
+import { ArrowLeft, Trash2, MailCheck, BrainCircuit, Save, CheckCircle2, ShieldAlert } from "lucide-react";
+import { api, useApi, toast, fmtDateTime, fmtDate } from "@/lib/client";
+import {
+  Card, CardHeader, Button, Badge, DemoBadge, TextField, SelectField, TextArea,
+  Notice, Skeleton, EmptyState, Modal, PageHeader, LinkButton,
+} from "@/components/ui";
 
-type Detail = Awaited<ReturnType<typeof getLeadDetail>>;
-type Product = { id: string; name: string };
+type Lead = {
+  id: string; companyName: string | null; contactName: string | null; jobTitle: string | null;
+  website: string | null; email: string | null; phone: string | null;
+  country: string | null; state: string | null; city: string | null;
+  productInterest: string | null; buyerCategory: string | null;
+  sourcePlatform: string | null; sourceUrl: string | null; notes: string | null;
+  status: string; isDemo: boolean; origin: string; discoveredAt: string; createdAt: string;
+};
+type Verification = { id: string; email: string; status: string; provider: string; level: string; details: Record<string, unknown>; verifiedAt: string };
+type Classification = { id: string; buyerType: string; confidence: string; businessCategory: string | null; productRelevance: string | null; reasoning: string | null; signals: string[] | null; recommendation: string | null; provider: string; status: string; overrideType: string | null; createdAt: string };
+type Message = { id: string; subject: string; status: string; provider: string | null; sentAt: string | null; repliedAt: string | null; createdAt: string };
+type Product = { product: { id: string; name: string }; createdAt: string };
+type Detail = {
+  lead: Lead; verifications: Verification[]; classifications: Classification[];
+  messages: Message[]; products: Product[]; activity: { id: string; kind: string; message: string; createdAt: string }[];
+};
 
-const Row = ({ k, v }: { k: string; v?: React.ReactNode }) => <div className="flex justify-between gap-4 py-1.5 text-sm"><dt className="text-muted">{k}</dt><dd className="text-right">{v || "—"}</dd></div>;
+const STATUSES = ["newly_discovered", "pending_validation", "pending_classification", "qualified", "needs_review", "contacted", "replied", "interested", "not_interested", "disqualified"];
 
-export default function LeadDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params);
+export default function LeadDetailPage() {
+  const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const { toast, confirm } = useUi();
-  const { data, error, loading, reload } = useApi<Detail>(`/api/leads/${id}`);
-  const { data: prods } = useApi<Product[]>("/api/products");
-  const [editing, setEditing] = useState(false);
+  const { data, loading, error, reload } = useApi<Detail>(`/api/leads/${id}`);
+  const [edit, setEdit] = useState<Partial<Lead> | null>(null);
   const [busy, setBusy] = useState("");
-  const [dupInfo] = useState<DupMatchView[] | null>(null);
-  if (error) return <ErrorState message={error} onRetry={reload} />;
-  if (loading || !data) return <div className="space-y-3"><Skeleton className="h-10 w-72" /><Skeleton className="h-64" /></div>;
-  const { lead, verifications, classifications, messages, activity, products: linked, duplicates } = data;
-  const verify = async () => {
-    setBusy("verify");
-    try { const r = await api<{ results: { status?: string; provider?: string }[]; skippedNoEmail: number }>("/api/leads/bulk", { body: { action: "verify", ids: [lead.id] } }); toast(r.skippedNoEmail ? "error" : "success", r.skippedNoEmail ? "This lead has no email address" : `Result: ${r.results[0]?.status} (${r.results[0]?.provider})`); reload(); } catch (e) { toast("error", (e as Error).message); } finally { setBusy(""); }
+  const [assocOpen, setAssocOpen] = useState(false);
+
+  if (error) return <Notice tone="bad">{error}</Notice>;
+  if (loading || !data) return <div className="space-y-3"><Skeleton className="h-8 w-72" /><Skeleton className="h-64" /></div>;
+
+  const { lead, verifications, classifications, messages, products, activity } = data;
+  const latestClass = classifications[classifications.length - 1];
+  const latestVer = verifications[verifications.length - 1];
+
+  const save = async () => {
+    if (!edit) return;
+    setBusy("save");
+    try {
+      await api(`/api/leads/${id}`, { method: "PUT", body: edit });
+      toast("ok", "Lead updated");
+      setEdit(null);
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const setStatus = async (status: string) => { try { await api(`/api/leads/${id}`, { method: "PATCH", body: { status } }); toast("success", "Status updated"); reload(); } catch (e) { toast("error", (e as Error).message); } };
-  const del = async () => { if (!(await confirm({ title: "Delete this lead?", message: "All verification, classification and outreach history for this lead will be removed.", confirmLabel: "Delete", danger: true }))) return; try { await api(`/api/leads/${id}`, { method: "DELETE" }); toast("success", "Lead deleted"); router.push("/leads"); } catch (e) { toast("error", (e as Error).message); } };
-  const link = async (productId: string, on: boolean) => { try { await api(`/api/leads/${id}/products`, { method: on ? "POST" : "DELETE", body: { productId } }); reload(); } catch (e) { toast("error", (e as Error).message); } };
-  const save = async (v: Record<string, string>) => {
-    try { await api(`/api/leads/${id}`, { method: "PATCH", body: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x === "" && k !== "companyName" ? null : x])) }); toast("success", "Lead updated"); setEditing(false); reload(); } catch (e) { if (e instanceof ApiClientError) throw e; throw e; }
+
+  const validate = async () => {
+    setBusy("validate");
+    try {
+      const res = await api<{ results: { status: string }[] }>("/api/verification", { body: { leadIds: [id] } });
+      toast("ok", `Verification result: ${res.results[0]?.status || "n/a"}`);
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const initial = Object.fromEntries(Object.entries(lead).map(([k, v]) => [k, typeof v === "string" ? v : ""])) as Record<string, string>;
-  const unlinked = prods?.filter((p) => !linked.some((l) => l.id === p.id)) ?? [];
+
+  const classify = async () => {
+    setBusy("classify");
+    try {
+      const res = await api<{ classification: Classification; fallbackReason?: string }>(`/api/leads/${id}/classification`, { method: "POST", body: {} });
+      toast("ok", res.fallbackReason ? `Classified via rules fallback: ${res.classification.buyerType}` : `Classified: ${res.classification.buyerType}`);
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const review = async (classificationId: string, status: "approved" | "overridden", overrideType?: string) => {
+    setBusy(classificationId);
+    try {
+      await api(`/api/classification/${classificationId}/review`, { body: { status, overrideType } });
+      toast("ok", status === "approved" ? "Classification approved" : "Classification overridden");
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const remove = async () => {
+    if (!confirm("Delete this lead permanently?")) return;
+    setBusy("delete");
+    try {
+      await api(`/api/leads/${id}`, { method: "DELETE" });
+      toast("ok", "Lead deleted");
+      router.push("/leads");
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    }
+  };
+
+  const v = edit ?? {};
+  const field = (k: keyof Lead, label: string, type = "text") => (
+    <TextField
+      label={label}
+      type={type}
+      value={(v[k] as string) ?? (lead[k] as string) ?? ""}
+      onChange={(e) => setEdit({ ...edit, [k]: e.target.value })}
+    />
+  );
+
   return (
     <div>
-      <Link href="/leads" className="mb-3 inline-flex items-center gap-1 text-xs text-muted hover:text-fg"><ArrowLeft className="size-3.5" />Back to leads</Link>
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">{lead.companyName}</h1>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><StatusBadge status={lead.status} /><BuyerBadge type={lead.buyerType} /><EmailBadge status={lead.emailStatus} /><SourceBadge origin={lead.dataOrigin} source={lead.sourcePlatform} />{lead.needsReview && <Badge tone="violet">Needs manual review</Badge>}</div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <select aria-label="Change status" className="input !w-auto" value={lead.status} onChange={(e) => setStatus(e.target.value)}>{LEAD_STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-          <Button onClick={() => setEditing(true)}><Edit3 className="size-4" />Edit</Button>
-          <Link href={`/outreach?leadId=${lead.id}`}><Button variant="primary"><Mail className="size-4" />Compose email</Button></Link>
-          <Button variant="ghost" onClick={del} aria-label="Delete lead"><Trash2 className="size-4 text-bad" /></Button>
-        </div>
-      </div>
-      {duplicates.length > 0 && (
-        <div className="mb-4"><Notice tone="warn" title="Possible duplicates">{duplicates.map((d) => <span key={d.id} className="mr-3"><Link className="underline" href={`/leads/${d.id}`}>{d.companyName}</Link> ({d.reasons.map((r) => REASON_LABEL[r]).join(", ")})</span>)}<br />Review them in Lead Database → Duplicate review.</Notice></div>
-      )}
+      <button onClick={() => router.push("/leads")} className="mb-3 flex items-center gap-1 text-xs text-[var(--color-muted)] hover:text-[var(--color-ink)]">
+        <ArrowLeft className="size-3.5" /> Back to leads
+      </button>
+
+      <PageHeader
+        title={<span className="flex items-center gap-2">{lead.companyName || lead.email || "Lead"} {lead.isDemo && <DemoBadge />}</span> as unknown as string}
+        subtitle={`${lead.origin === "demo" ? "Demo record" : lead.origin === "imported" ? "Imported record" : "Manually captured"} · discovered ${fmtDate(lead.discoveredAt)}`}
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={validate} loading={busy === "validate"}><MailCheck className="size-4" /> Verify email</Button>
+            <Button onClick={classify} loading={busy === "classify"}><BrainCircuit className="size-4" /> Classify</Button>
+            <Button variant="primary" onClick={() => (edit ? save() : setEdit({}))} loading={busy === "save"}>
+              {edit ? <><Save className="size-4" /> Save</> : "Edit"}
+            </Button>
+            <Button variant="danger" onClick={remove} loading={busy === "delete"}><Trash2 className="size-4" /></Button>
+          </div>
+        }
+      />
+
+      {edit && <div className="mb-4"><Notice tone="info">Editing — press Save to apply changes, or Edit again to cancel.</Notice></div>}
+
       <div className="grid gap-4 lg:grid-cols-3">
+        {/* Main column */}
         <div className="space-y-4 lg:col-span-2">
-          <Card><CardHeader title="Company & contact" /><dl className="grid gap-x-8 divide-y px-4 py-2 md:grid-cols-2 md:divide-y-0">
-            <div className="divide-y"><Row k="Contact" v={lead.contactName} /><Row k="Job designation" v={lead.jobTitle} /><Row k="Email" v={lead.email} /><Row k="Phone" v={lead.phone} /><Row k="Website" v={lead.website && <a className="inline-flex items-center gap-1 text-accent hover:underline" href={/^https?:/.test(lead.website) ? lead.website : `https://${lead.website}`} target="_blank" rel="noopener noreferrer">{lead.website}<ExternalLink className="size-3" /></a>} /></div>
-            <div className="divide-y"><Row k="Location" v={[lead.city, lead.state, lead.country].filter(Boolean).join(", ")} /><Row k="Product interest" v={lead.productInterest} /><Row k="Buyer category" v={lead.buyerCategory} /><Row k="Discovered" v={fmtDate(lead.discoveredAt)} /><Row k="Domain (dedupe key)" v={lead.domain} /></div>
-          </dl></Card>
-          <Card><CardHeader title="Source information" /><dl className="divide-y px-4 py-2"><Row k="Source platform" v={sourceLabel(lead.sourcePlatform)} /><Row k="Data origin" v={<SourceBadge origin={lead.dataOrigin} />} /><Row k="Source URL" v={lead.sourceUrl && <a className="text-accent hover:underline" href={lead.sourceUrl} target="_blank" rel="noopener noreferrer">{lead.sourceUrl}</a>} /></dl>
-            {lead.notes && <div className="border-t px-4 py-3"><p className="mb-1 text-xs font-semibold uppercase text-muted">Research notes</p><p className="whitespace-pre-wrap text-sm">{lead.notes}</p></div>}</Card>
-          <Card><CardHeader title="AI classification & review" subtitle="Low-confidence results are flagged for manual review. Nothing is qualified without your approval." />
-            <div className="p-4"><ClassificationPanel lead={lead} classifications={classifications} onChanged={reload} /></div></Card>
-          <Card><CardHeader title="Email validation history" action={<Button size="sm" loading={busy === "verify"} onClick={verify} disabled={!lead.email}><MailCheck className="size-3.5" />Verify now</Button>} />
-            {verifications.length === 0 ? <EmptyState title="Not verified yet" text={lead.email ? "Run a verification to check syntax, domain and MX records." : "Add an email address to verify."} /> : (
-              <ul className="divide-y">{verifications.map((v) => (
-                <li key={v.id} className="px-4 py-3 text-sm"><div className="flex flex-wrap items-center gap-2"><EmailBadge status={v.status} /><span className="text-xs">{v.email}</span><Badge tone={v.level === "mailbox" ? "ok" : v.level === "simulated" ? "warn" : "neutral"}>{v.level === "mailbox" ? "Mailbox-level" : v.level === "simulated" ? "Demo simulation" : v.level === "domain" ? "Domain-level only" : "Syntax only"}</Badge><span className="ml-auto text-xs text-muted">{v.provider} · {fmtDateTime(v.checkedAt)}</span></div>
-                  <p className="mt-1 text-xs text-muted">{String((v.details as { reason?: string }).reason ?? "")}</p></li>))}</ul>
-            )}</Card>
-          <Card><CardHeader title="Outreach history" action={<Link href={`/outreach?leadId=${lead.id}`}><Button size="sm">New email</Button></Link>} />
-            {messages.length === 0 ? <EmptyState title="No outreach yet" text="Drafts, sends and replies for this lead appear here." /> : (
-              <ul className="divide-y">{messages.map((m) => <li key={m.id} className="px-4 py-3 text-sm"><div className="flex flex-wrap items-center gap-2"><Badge tone={m.status === "sent" ? "ok" : m.status === "failed" ? "bad" : "neutral"}>{m.status}</Badge>{m.status === "sent" && <Badge title="Delivery status as known to this app">{m.deliveryStatus.replace("_", " ")}</Badge>}{m.repliedAt && <Badge tone="accent">Replied</Badge>}<span className="font-medium">{m.subject}</span><span className="ml-auto text-xs text-muted">{fmtDateTime(m.sentAt ?? m.createdAt)}</span></div>{m.error && <p className="mt-1 text-xs text-bad">{m.error}</p>}</li>)}</ul>
-            )}</Card>
+          <Card>
+            <CardHeader title="Company & contact details" action={<Badge value={lead.status} />} />
+            <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+              {edit ? (
+                <>
+                  {field("companyName", "Company")}
+                  {field("contactName", "Contact")}
+                  {field("jobTitle", "Job title")}
+                  {field("email", "Email", "email")}
+                  {field("phone", "Phone")}
+                  {field("website", "Website")}
+                  {field("city", "City")}
+                  {field("state", "State")}
+                  {field("country", "Country")}
+                  {field("productInterest", "Product interest")}
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">Buyer category</span>
+                    <select
+                      value={(v.buyerCategory as string) ?? lead.buyerCategory ?? ""}
+                      onChange={(e) => setEdit({ ...edit, buyerCategory: e.target.value })}
+                      className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm"
+                    >
+                      {["", "Importer", "Wholesaler", "Distributor", "Retailer", "Retail Chain", "Sourcing Company", "Import-Export", "Consumer", "Other"].map((c) => <option key={c} value={c}>{c || "— select —"}</option>)}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">Pipeline status</span>
+                    <select
+                      value={(v.status as string) ?? lead.status}
+                      onChange={(e) => setEdit({ ...edit, status: e.target.value })}
+                      className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm"
+                    >
+                      {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+                    </select>
+                  </label>
+                  <TextArea label="Notes" rows={3} className="col-span-2 sm:col-span-3" value={(v.notes as string) ?? lead.notes ?? ""} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} />
+                </>
+              ) : (
+                <>
+                  <Detail label="Contact" value={lead.contactName} sub={lead.jobTitle} />
+                  <Detail label="Email" value={lead.email} />
+                  <Detail label="Phone" value={lead.phone} />
+                  <Detail label="Website" value={lead.website} isLink />
+                  <Detail label="Location" value={[lead.city, lead.state, lead.country].filter(Boolean).join(", ")} />
+                  <Detail label="Product interest" value={lead.productInterest} />
+                  <Detail label="Buyer category" value={lead.buyerCategory} />
+                  <Detail label="Source" value={lead.sourcePlatform} sub={lead.sourceUrl || undefined} isLink={!!lead.sourceUrl} />
+                  <Detail label="Origin" value={lead.origin} />
+                </>
+              )}
+            </div>
+            {!edit && lead.notes && (
+              <div className="border-t border-[var(--color-border)] px-4 py-3">
+                <p className="mb-1 text-xs font-medium text-[var(--color-muted)]">Research notes</p>
+                <p className="whitespace-pre-wrap text-sm">{lead.notes}</p>
+              </div>
+            )}
+          </Card>
+
+          {/* Email verification history */}
+          <Card>
+            <CardHeader
+              title="Email validation history"
+              subtitle={latestVer ? `Latest: ${latestVer.status} via ${latestVer.provider} (${latestVer.level.replace(/_/g, " ")})` : "Never verified"}
+              action={<Badge value={latestVer?.status || "pending"} />}
+            />
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--color-border)] text-left text-[var(--color-muted)]">
+                    <th className="px-4 py-2 font-medium">Email</th>
+                    <th className="px-4 py-2 font-medium">Status</th>
+                    <th className="px-4 py-2 font-medium">Provider</th>
+                    <th className="px-4 py-2 font-medium">Level</th>
+                    <th className="px-4 py-2 font-medium">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {verifications.map((v2) => (
+                    <tr key={v2.id} className="border-b border-[var(--color-border)]/60 last:border-0">
+                      <td className="px-4 py-2">{v2.email}</td>
+                      <td className="px-4 py-2"><Badge value={v2.status} /></td>
+                      <td className="px-4 py-2 text-[var(--color-muted)]">{v2.provider}</td>
+                      <td className="px-4 py-2 text-[var(--color-muted)]">{v2.level.replace(/_/g, " ")}</td>
+                      <td className="px-4 py-2 text-[var(--color-muted)]">{fmtDateTime(v2.verifiedAt)}</td>
+                    </tr>
+                  ))}
+                  {!verifications.length && <tr><td colSpan={5} className="px-4 py-4 text-center text-[var(--color-muted)]">No verification runs yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            {latestVer && latestVer.level === "domain_level_only" && (
+              <div className="border-t border-[var(--color-border)] px-4 py-2">
+                <p className="text-[11px] text-[var(--color-warn)]">⚠ Domain-level only — the mailbox itself is NOT verified without a configured verification provider.</p>
+              </div>
+            )}
+          </Card>
+
+          {/* AI classification history */}
+          <Card>
+            <CardHeader title="AI classification" subtitle="Gemini when configured; clearly-labelled rules fallback otherwise" />
+            <div className="space-y-3 p-4">
+              {!classifications.length && <EmptyState title="Not classified yet" text="Press Classify to run Gemini (or the labelled rules-based fallback)." />}
+              {classifications.slice().reverse().map((c, idx) => (
+                <div key={c.id} className={clsx("rounded-lg border p-3", idx === 0 ? "border-[var(--color-accent)]/40" : "border-[var(--color-border)]")}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge value={c.buyerType} />
+                    <Badge value={c.provider} />
+                    <span className="text-xs text-[var(--color-muted)]">confidence {Math.round(Number(c.confidence) * 100)}%</span>
+                    <Badge value={c.status} />
+                    {idx === 0 && <span className="ml-auto text-[10px] font-semibold uppercase tracking-wide text-[var(--color-accent)]">latest</span>}
+                  </div>
+                  {c.reasoning && <p className="mt-2 text-xs leading-relaxed">{c.reasoning}</p>}
+                  {!!c.signals?.length && (
+                    <ul className="mt-2 flex flex-wrap gap-1.5">
+                      {c.signals.map((s, i) => (
+                        <li key={i} className="rounded-full bg-[var(--color-surface-2)] px-2 py-0.5 text-[10px] text-[var(--color-muted)]">{s}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="text-[11px] text-[var(--color-muted)]">{c.recommendation} · {fmtDateTime(c.createdAt)}</span>
+                    {c.status === "pending" && (
+                      <div className="flex gap-1.5">
+                        <Button size="sm" variant="primary" loading={busy === c.id} onClick={() => review(c.id, "approved")}>
+                          <CheckCircle2 className="size-3.5" /> Approve
+                        </Button>
+                        <OverrideButton loading={busy === c.id} onOverride={(t) => review(c.id, "overridden", t)} />
+                      </div>
+                    )}
+                    {c.status === "overridden" && c.overrideType && (
+                      <span className="text-[11px] text-[var(--color-muted)]">Overridden to <b>{c.overrideType}</b></span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
         </div>
+
+        {/* Side column */}
         <div className="space-y-4">
-          <Card><CardHeader title="Product interests" subtitle="Catalogues associated with this lead" />
-            <div className="space-y-2 p-4">
-              {linked.length === 0 && <p className="text-xs text-muted">No products associated.</p>}
-              {linked.map((p) => <div key={p.id} className="flex items-center justify-between rounded-lg border px-3 py-2 text-sm"><span>{p.name}<span className="block text-xs text-muted">{p.category}</span></span><button aria-label={`Remove ${p.name}`} onClick={() => link(p.id, false)} className="text-muted hover:text-bad"><X className="size-4" /></button></div>)}
-              {unlinked.length > 0 && <select aria-label="Associate product" className="input" value="" onChange={(e) => e.target.value && link(e.target.value, true)}><option value="">+ Associate a product…</option>{unlinked.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
-            </div></Card>
-          <Card><CardHeader title="Activity timeline" />
-            <ol className="max-h-[420px] overflow-y-auto p-4">{activity.length === 0 ? <p className="text-xs text-muted">No activity</p> : activity.map((a) => <li key={a.id} className="relative border-l pb-3 pl-4 last:pb-0"><span className="absolute -left-[5px] top-1.5 size-2.5 rounded-full border-2 border-surface bg-accent" /><p className="text-[13px]">{a.message}</p><p className="text-[11px] text-muted">{fmtDateTime(a.createdAt)}</p></li>)}</ol></Card>
+          <Card>
+            <CardHeader title="Associated products" action={<Button size="sm" onClick={() => setAssocOpen(true)}>Associate</Button>} />
+            <div className="p-3">
+              {!products.length && <p className="text-xs text-[var(--color-muted)]">No products associated yet.</p>}
+              {products.map((p) => (
+                <div key={p.product.id} className="flex items-center justify-between border-b border-[var(--color-border)]/60 py-2 text-sm last:border-0">
+                  <LinkButton href={`/products`} variant="secondary">{p.product.name}</LinkButton>
+                  <span className="text-[10px] text-[var(--color-muted)]">{fmtDate(p.createdAt)}</span>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader title="Outreach history" subtitle="Messages to this contact" />
+            <div className="p-3">
+              {!messages.length && <p className="text-xs text-[var(--color-muted)]">No outreach yet.</p>}
+              <div className="space-y-2">
+                {messages.map((m) => (
+                  <div key={m.id} className="rounded-lg border border-[var(--color-border)] p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="truncate text-xs font-medium">{m.subject}</p>
+                      <Badge value={m.status === "replied" ? "replied" : m.status} />
+                    </div>
+                    <p className="mt-1 text-[10px] text-[var(--color-muted)]">
+                      {m.provider || "no provider"} · {m.sentAt ? `sent ${fmtDateTime(m.sentAt)}` : `drafted ${fmtDateTime(m.createdAt)}`}
+                      {m.repliedAt && ` · replied ${fmtDateTime(m.repliedAt)}`}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader title="Activity timeline" />
+            <div className="max-h-72 space-y-2 overflow-y-auto p-3">
+              {!activity.length && <p className="text-xs text-[var(--color-muted)]">No activity recorded.</p>}
+              {activity.map((a) => (
+                <div key={a.id} className="flex gap-2 text-xs">
+                  <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-[var(--color-accent)]" />
+                  <div>
+                    <p>{a.message}</p>
+                    <p className="text-[10px] text-[var(--color-muted)]">{a.kind} · {fmtDateTime(a.createdAt)}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
         </div>
       </div>
-      <Modal open={editing} onClose={() => setEditing(false)} title="Edit lead" size="lg"><LeadForm initial={initial} submitLabel="Save changes" onSubmit={save} onCancel={() => setEditing(false)} /></Modal>
-      <DuplicateModal matches={dupInfo} onClose={() => undefined} onDecide={() => undefined} />
+
+      <AssociateModal open={assocOpen} onClose={() => setAssocOpen(false)} leadId={id} onDone={reload} />
     </div>
+  );
+}
+
+function Detail({ label, value, sub, isLink }: { label: string; value: string | null; sub?: string | null; isLink?: boolean }) {
+  return (
+    <div>
+      <p className="text-[11px] font-medium text-[var(--color-muted)]">{label}</p>
+      {value ? (
+        isLink ? (
+          <a href={value.startsWith("http") ? value : `https://${value}`} target="_blank" rel="noopener noreferrer" className="block truncate text-sm text-[var(--color-accent)] hover:underline">
+            {value}
+          </a>
+        ) : (
+          <p className="truncate text-sm">{value}</p>
+        )
+      ) : (
+        <p className="text-sm text-[var(--color-muted)]">—</p>
+      )}
+      {sub && <p className="truncate text-[11px] text-[var(--color-muted)]">{sub}</p>}
+    </div>
+  );
+}
+
+function OverrideButton({ onOverride, loading }: { onOverride: (t: string) => void; loading: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [type, setType] = useState("INDIVIDUAL");
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)} loading={loading}><ShieldAlert className="size-3.5" /> Override</Button>
+      <Modal open={open} onClose={() => setOpen(false)} title="Manual override" width="max-w-sm">
+        <p className="mb-3 text-xs text-[var(--color-muted)]">AI never has the final word — record your own judgement.</p>
+        <SelectField label="Your classification" value={type} onChange={(e) => setType(e.target.value)}>
+          {["B2B", "POTENTIAL_BUSINESS", "INDIVIDUAL", "UNCERTAIN"].map((t) => <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+        </SelectField>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+          <Button variant="primary" onClick={() => { onOverride(type); setOpen(false); }}>Apply override</Button>
+        </div>
+      </Modal>
+    </>
+  );
+}
+
+function AssociateModal({ open, onClose, leadId, onDone }: { open: boolean; onClose: () => void; leadId: string; onDone: () => void }) {
+  const { data } = useApi<{ items: { id: string; name: string }[] }>(open ? "/api/products" : null);
+  const [busy, setBusy] = useState(false);
+
+  const associate = async (productId: string) => {
+    setBusy(true);
+    try {
+      await api(`/api/leads/${leadId}/products`, { body: { productId, associate: true } });
+      toast("ok", "Product associated");
+      onDone();
+      onClose();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Associate a product">
+      {!data?.items.length ? (
+        <EmptyState title="No products yet" text="Add products and catalogue PDFs first." action={<LinkButton href="/products" variant="primary">Go to Products</LinkButton>} />
+      ) : (
+        <div className="space-y-2">
+          {data.items.map((p) => (
+            <button
+              key={p.id}
+              disabled={busy}
+              onClick={() => associate(p.id)}
+              className="flex w-full items-center justify-between rounded-lg border border-[var(--color-border)] px-3 py-2.5 text-left text-sm hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]"
+            >
+              {p.name}
+              <span className="text-xs text-[var(--color-muted)]">Associate →</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </Modal>
   );
 }

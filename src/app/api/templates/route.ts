@@ -1,25 +1,56 @@
-import { and, desc, eq } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { emailTemplates } from "@/db/schema";
-import { notFound, parseBody, route } from "@/lib/api";
+import { ApiError, parseBody, route } from "@/lib/api";
+import { ensureDefaultTemplates } from "@/lib/template-service";
 
-const schema = z.object({ name: z.string().trim().min(1).max(120), subject: z.string().trim().min(1).max(300), body: z.string().trim().min(1).max(20000) });
+export const GET = route(async ({ auth }) => {
+  await ensureDefaultTemplates(auth.workspace.id);
+  const items = await db
+    .select()
+    .from(emailTemplates)
+    .where(eq(emailTemplates.workspaceId, auth.workspace.id))
+    .orderBy(sql`${emailTemplates.createdAt} ASC`);
+  return { items };
+});
 
-export const GET = route(async ({ auth }) => db.select().from(emailTemplates).where(eq(emailTemplates.workspaceId, auth.workspaceId)).orderBy(desc(emailTemplates.createdAt)));
+const templateSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  subject: z.string().trim().min(1).max(500),
+  body: z.string().trim().min(1).max(20_000),
+});
+
 export const POST = route(async ({ req, auth }) => {
-  const [t] = await db.insert(emailTemplates).values({ ...(await parseBody(req, schema)), workspaceId: auth.workspaceId }).returning();
-  return t;
+  const input = await parseBody(req, templateSchema);
+  const [row] = await db
+    .insert(emailTemplates)
+    .values({ workspaceId: auth.workspace.id, ...input })
+    .returning();
+  return row;
 });
-export const PATCH = route(async ({ req, auth }) => {
-  const { id, ...rest } = await parseBody(req, schema.extend({ id: z.string().uuid() }));
-  const [t] = await db.update(emailTemplates).set({ ...rest, updatedAt: new Date() }).where(and(eq(emailTemplates.id, id), eq(emailTemplates.workspaceId, auth.workspaceId))).returning();
-  if (!t) throw notFound("Template");
-  return t;
+
+const updateSchema = templateSchema.partial().extend({ id: z.string().uuid() });
+
+export const PUT = route(async ({ req, auth }) => {
+  const { id, ...patch } = await parseBody(req, updateSchema);
+  const [row] = await db
+    .update(emailTemplates)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(emailTemplates.id, id), eq(emailTemplates.workspaceId, auth.workspace.id)))
+    .returning();
+  if (!row) throw new ApiError(404, "Template not found", "not_found");
+  return row;
 });
+
 export const DELETE = route(async ({ req, auth }) => {
-  const { id } = await parseBody(req, z.object({ id: z.string().uuid() }));
-  const r = await db.delete(emailTemplates).where(and(eq(emailTemplates.id, id), eq(emailTemplates.workspaceId, auth.workspaceId))).returning();
-  if (!r.length) throw notFound("Template");
-  return { ok: true };
+  const url = new URL(req.url);
+  const id = url.searchParams.get("id");
+  if (!id) throw new ApiError(400, "id query param required", "validation");
+  const [row] = await db
+    .delete(emailTemplates)
+    .where(and(eq(emailTemplates.id, id), eq(emailTemplates.workspaceId, auth.workspace.id)))
+    .returning({ id: emailTemplates.id });
+  if (!row) throw new ApiError(404, "Template not found", "not_found");
+  return { deleted: true };
 });

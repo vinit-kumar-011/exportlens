@@ -1,42 +1,100 @@
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { leads } from "@/db/schema";
+import { leads, LEAD_STATUSES, type LeadStatus } from "@/db/schema";
 import { ApiError, parseBody, route } from "@/lib/api";
-import { assignProducts, deleteLeads } from "@/lib/lead-service";
-import { classifyLeads, verifyLeads } from "@/lib/pipeline-service";
-import { STATUS_KEYS } from "@/lib/leads-core";
 import { logActivity } from "@/lib/activity";
-import { rateLimit } from "@/lib/rate-limit";
+import { verifyEmail } from "@/lib/email-validation";
+import { classifyProspect } from "@/lib/gemini";
+import { emailVerifications, aiClassifications } from "@/db/schema";
 
-const schema = z.object({
-  action: z.enum(["delete", "status", "verify", "classify", "assign_products"]),
-  ids: z.array(z.string().uuid()).min(1).max(200),
-  status: z.enum(STATUS_KEYS).optional(),
-  productIds: z.array(z.string().uuid()).optional(),
-  engine: z.enum(["auto", "rules"]).default("auto"),
+const bulkSchema = z.object({
+  action: z.enum(["classify", "validate", "setStatus", "delete"]),
+  ids: z.array(z.string().uuid()).min(1).max(500),
+  status: z.enum(LEAD_STATUSES).optional(),
 });
 
+/** Bulk operations with per-item results — partial failures are reported, not hidden. */
 export const POST = route(async ({ req, auth }) => {
-  const b = await parseBody(req, schema);
-  switch (b.action) {
-    case "delete":
-      return { deleted: await deleteLeads(auth, b.ids) };
-    case "status": {
-      if (!b.status) throw new ApiError(400, "status is required");
-      const rows = await db.update(leads).set({ status: b.status, updatedAt: new Date() }).where(and(eq(leads.workspaceId, auth.workspaceId), inArray(leads.id, b.ids))).returning({ id: leads.id });
-      await logActivity(db, { workspaceId: auth.workspaceId, userId: auth.userId }, "lead", "bulk_status", `Set status "${b.status}" on ${rows.length} lead(s)`);
-      return { updated: rows.length };
-    }
-    case "verify":
-      rateLimit(`verify:${auth.workspaceId}`, 30, 60_000);
-      return verifyLeads(auth, b.ids);
-    case "classify":
-      if (b.ids.length > 25) throw new ApiError(400, "Classify at most 25 leads per request");
-      rateLimit(`classify:${auth.workspaceId}`, 20, 60_000);
-      return classifyLeads(auth, b.ids, b.engine);
-    case "assign_products":
-      if (!b.productIds?.length) throw new ApiError(400, "productIds is required");
-      return assignProducts(auth, b.ids, b.productIds);
+  const input = await parseBody(req, bulkSchema);
+  if (input.action === "setStatus" && !input.status) {
+    throw new ApiError(400, "status is required for setStatus", "validation");
   }
+
+  const rows = await db
+    .select()
+    .from(leads)
+    .where(and(inArray(leads.id, input.ids), eq(leads.workspaceId, auth.workspace.id)));
+  if (!rows.length) throw new ApiError(404, "No matching leads", "not_found");
+
+  const results: { id: string; ok: boolean; message?: string }[] = [];
+
+  if (input.action === "delete") {
+    await db.delete(leads).where(and(inArray(leads.id, rows.map((r) => r.id)), eq(leads.workspaceId, auth.workspace.id)));
+    await logActivity(auth.workspace.id, "lead.bulk", `Deleted ${rows.length} lead(s)`);
+    return { results: rows.map((r) => ({ id: r.id, ok: true })) };
+  }
+
+  if (input.action === "setStatus") {
+    await db
+      .update(leads)
+      .set({ status: input.status as LeadStatus, updatedAt: new Date() })
+      .where(and(inArray(leads.id, rows.map((r) => r.id)), eq(leads.workspaceId, auth.workspace.id)));
+    await logActivity(auth.workspace.id, "lead.bulk", `Set status ${input.status} on ${rows.length} lead(s)`);
+    return { results: rows.map((r) => ({ id: r.id, ok: true })) };
+  }
+
+  for (const row of rows) {
+    try {
+      if (input.action === "validate") {
+        if (!row.email) {
+          results.push({ id: row.id, ok: false, message: "No email address" });
+          continue;
+        }
+        const v = await verifyEmail(row.email);
+        await db.insert(emailVerifications).values({
+          workspaceId: auth.workspace.id,
+          leadId: row.id,
+          email: row.email,
+          status: v.status,
+          provider: v.provider,
+          level: v.level,
+          details: v.details,
+        });
+        if (row.status === "newly_discovered") {
+          await db.update(leads).set({ status: "pending_classification" }).where(eq(leads.id, row.id));
+        }
+        results.push({ id: row.id, ok: true, message: v.status });
+      } else if (input.action === "classify") {
+        const out = await classifyProspect(row);
+        await db.insert(aiClassifications).values({
+          workspaceId: auth.workspace.id,
+          leadId: row.id,
+          buyerType: out.result.buyer_type,
+          confidence: String(out.result.confidence),
+          businessCategory: out.result.business_category,
+          productRelevance: out.result.product_relevance,
+          reasoning: out.fallbackReason
+            ? `${out.result.reasoning} [Fallback: ${out.fallbackReason}]`
+            : out.result.reasoning,
+          signals: out.result.signals,
+          recommendation: out.result.recommendation,
+          provider: out.provider,
+          model: out.model,
+        });
+        if (row.status === "pending_classification" || row.status === "newly_discovered") {
+          await db.update(leads)
+            .set({ status: out.result.buyer_type === "B2B" && out.result.confidence >= 0.7 ? "needs_review" : "needs_review" })
+            .where(eq(leads.id, row.id));
+        }
+        results.push({ id: row.id, ok: true, message: `${out.result.buyer_type} (${out.provider})` });
+      }
+    } catch (e) {
+      results.push({ id: row.id, ok: false, message: (e as Error).message.slice(0, 200) });
+    }
+  }
+
+  const okCount = results.filter((r) => r.ok).length;
+  await logActivity(auth.workspace.id, "lead.bulk", `${input.action}: ${okCount}/${results.length} succeeded`);
+  return { results, succeeded: okCount, failed: results.length - okCount };
 });

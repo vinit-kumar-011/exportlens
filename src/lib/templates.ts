@@ -1,38 +1,14 @@
-export const TEMPLATE_VARIABLES = ["contact_name", "company_name", "product_name", "product_description", "sender_name"] as const;
+export const TEMPLATE_VARS = [
+  "contact_name",
+  "company_name",
+  "product_name",
+  "product_description",
+  "sender_name",
+] as const;
 
-export type TemplateVars = Partial<Record<(typeof TEMPLATE_VARIABLES)[number], string | null | undefined>>;
-
-/** Replace {{variables}}. Unknown/empty variables are left visible so the user can fix them before sending. */
-export function renderTemplate(tpl: string, vars: TemplateVars): { text: string; unresolved: string[] } {
-  const unresolved = new Set<string>();
-  const text = tpl.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (m, k: string) => {
-    const v = (vars as Record<string, string | null | undefined>)[k.toLowerCase()];
-    if (v === undefined || v === null || v === "") {
-      unresolved.add(k.toLowerCase());
-      return m;
-    }
-    return v;
-  });
-  return { text, unresolved: [...unresolved] };
-}
-
-export function leadVars(
-  lead: { contactName?: string | null; companyName: string },
-  product: { name: string; description?: string | null } | null,
-  senderName?: string | null,
-): TemplateVars {
-  return {
-    contact_name: lead.contactName?.trim() || "Sir/Madam",
-    company_name: lead.companyName,
-    product_name: product?.name,
-    product_description: product?.description,
-    sender_name: senderName,
-  };
-}
-
-export const DEFAULT_TEMPLATES = [
+export const DEFAULT_TEMPLATES: { name: string; subject: string; body: string }[] = [
   {
-    name: "Home decor – introduction",
+    name: "Intro – Home Decor",
     subject: "Exploring Business Opportunities – Indian Home Decor Products",
     body: `Dear {{contact_name}},
 
@@ -48,35 +24,43 @@ Best regards,
 {{sender_name}}`,
   },
   {
-    name: "Singing bowls – introduction",
-    subject: "Handcrafted Himalayan Singing Bowls for {{company_name}}",
+    name: "Follow-up",
+    subject: "Following up – {{product_name}} from India",
     body: `Dear {{contact_name}},
 
-I am reaching out from India regarding {{product_name}}. {{product_description}}
+I wanted to follow up on my previous note about {{product_name}}.
 
-Given {{company_name}}'s focus, I thought our range might be relevant to your customers. I would be happy to share pricing and minimum order details if this is of interest.
+{{product_description}}
 
-The catalogue is attached for your review.
+If this is relevant to your sourcing plans, I would be happy to share our catalogue and pricing.
 
-Kind regards,
+Best regards,
 {{sender_name}}`,
   },
 ];
 
-export type SenderInfo = { name?: string | null; company?: string | null; address?: string | null; replyTo?: string | null };
+export type TemplateVars = {
+  contact_name?: string | null;
+  company_name?: string | null;
+  product_name?: string | null;
+  product_description?: string | null;
+  sender_name?: string | null;
+};
 
-export function unsubscribeUrl(baseUrl: string, token: string) {
-  return `${baseUrl.replace(/\/$/, "")}/unsubscribe/${token}`;
+/** Replace {{var}} placeholders. Unknown variables are left as-is for visibility. */
+export function renderTemplate(text: string, vars: TemplateVars): string {
+  return text.replace(/\{\{(\w+)\}\}/g, (m, key: string) => {
+    const v = vars[key as keyof TemplateVars];
+    return v != null && String(v).trim() ? String(v) : m;
+  });
 }
 
-/** Final email text including mandatory sender identification and opt-out line. */
-export function buildFinalEmail(body: string, sender: SenderInfo, unsubUrl: string) {
-  const ident = [sender.name, sender.company].filter(Boolean).join(", ");
-  const footer = [
-    "--",
-    `Sent by ${ident || "the sender"}${sender.address ? ` · ${sender.address}` : ""}`,
-    sender.replyTo ? `Reply to: ${sender.replyTo}` : "",
-    `If you do not wish to receive further emails from us, unsubscribe here: ${unsubUrl}`,
-  ].filter(Boolean).join("\n");
-  return `${body.trimEnd()}\n\n${footer}`;
+export function findMissingVars(text: string, vars: TemplateVars): string[] {
+  const missing = new Set<string>();
+  for (const m of text.matchAll(/\{\{(\w+)\}\}/g)) {
+    const key = m[1];
+    const v = vars[key as keyof TemplateVars];
+    if (v == null || !String(v).trim()) missing.add(key);
+  }
+  return [...missing];
 }

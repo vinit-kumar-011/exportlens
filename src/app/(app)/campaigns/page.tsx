@@ -1,97 +1,262 @@
 "use client";
 import { useState } from "react";
-import { Pause, Play, Plus, Send, Users } from "lucide-react";
-import { api, useApi } from "@/lib/client";
-import { Badge, Button, Card, CardHeader, EmptyState, Modal, Notice, PageHeader, SelectField, TableSkeleton, TextArea, TextField, useUi } from "@/components/ui";
-import { MessageTable, type Msg } from "@/components/message-table";
-import type { LeadRow } from "@/lib/lead-service";
+import Link from "next/link";
+import { Plus, Pause, Play, Trash2, FileEdit, Rocket } from "lucide-react";
+import { api, useApi, toast, fmtDateTime } from "@/lib/client";
+import { Card, CardHeader, Button, TextField, SelectField, Modal, EmptyState, PageHeader, Notice, Badge, Skeleton } from "@/components/ui";
 
-type Campaign = { id: string; name: string; status: string; subject: string; body: string; dailyLimit: number; productId: string | null; stats: { total: number; drafts: number; sent: number; failed: number; replied: number } };
-type Template = { id: string; name: string; subject: string; body: string };
+type Campaign = {
+  id: string; name: string; status: string; dailyLimit: number | null;
+  createdAt: string;
+  stats: { draft: number; sent: number; failed: number; replied: number; total: number };
+};
+type Template = { id: string; name: string };
 type Product = { id: string; name: string };
-const TONE: Record<string, "neutral" | "ok" | "warn" | "info"> = { draft: "neutral", active: "ok", paused: "warn", completed: "info" };
 
-export default function Campaigns() {
-  const { toast, confirm } = useUi();
-  const { data: camps, reload, loading } = useApi<Campaign[]>("/api/campaigns");
-  const { data: tpls } = useApi<Template[]>("/api/templates");
-  const { data: prods } = useApi<Product[]>("/api/products");
-  const { data: acct } = useApi<{ capabilities: { emailProvider: string | null } }>("/api/account");
-  const [sel, setSel] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ name: "", productId: "", subject: "", body: "", dailyLimit: "20" });
-  const [adding, setAdding] = useState(false);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+export default function CampaignsPage() {
+  const { data, loading, reload } = useApi<{ items: Campaign[] }>("/api/campaigns");
+  const templates = useApi<{ items: Template[] }>("/api/templates");
+  const products = useApi<{ items: Product[] }>("/api/products");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [generateFor, setGenerateFor] = useState<Campaign | null>(null);
   const [busy, setBusy] = useState("");
-  const campaign = camps?.find((c) => c.id === sel) ?? null;
-  const { data: msgs, reload: reloadMsgs } = useApi<Msg[]>(sel ? `/api/messages?campaignId=${sel}` : null);
-  const { data: leads } = useApi<{ rows: LeadRow[] }>(adding ? "/api/leads?status=qualified&pageSize=200&sort=company&dir=asc" : null);
-  const refresh = () => { reload(); reloadMsgs(); };
-  const inCampaign = new Set((msgs ?? []).map((m) => (m as unknown as { leadId: string }).leadId));
 
-  const create = async () => {
-    try { const c = await api<Campaign>("/api/campaigns", { body: { ...form, productId: form.productId || null, dailyLimit: Number(form.dailyLimit) } }); toast("success", "Campaign created"); setCreating(false); setSel(c.id); reload(); } catch (e) { toast("error", (e as Error).message); }
+  const act = async (c: Campaign, action: "pause" | "resume" | "complete") => {
+    setBusy(c.id);
+    try {
+      await api(`/api/campaigns/${c.id}`, { body: { action } });
+      toast("ok", `Campaign ${action}d`);
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const call = async (key: string, body: object, ok: (r: never) => string) => {
-    setBusy(key);
-    try { const r = await api(`/api/campaigns/${sel}`, { body }); toast("success", ok(r as never)); refresh(); } catch (e) { toast("error", (e as Error).message); refresh(); } finally { setBusy(""); }
+
+  const remove = async (c: Campaign) => {
+    if (!confirm(`Delete campaign "${c.name}" and its messages?`)) return;
+    setBusy(c.id);
+    try {
+      await api(`/api/campaigns/${c.id}`, { method: "DELETE" });
+      toast("ok", "Campaign deleted");
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const generate = async () => { await call("gen", { action: "generate_drafts", leadIds: [...picked] }, (r: { created: number; skipped: unknown[] }) => `${r.created} draft(s) generated${r.skipped.length ? `, ${r.skipped.length} skipped` : ""}`); setAdding(false); setPicked(new Set()); };
-  const sendBatch = async () => {
-    const n = Math.min(25, msgs?.filter((m) => m.status === "draft" || m.status === "failed").length ?? 0);
-    if (!(await confirm({ title: `Send up to ${n} approved email(s)?`, message: `Each message has been reviewed by you. Emails go through ${acct?.capabilities.emailProvider ?? "your provider"} with pacing, the daily limit (${campaign?.dailyLimit}/day), suppression-list and duplicate-send checks. Blocked messages stay as drafts.`, confirmLabel: "Approve & send" }))) return;
-    await call("send", { action: "send_batch", approved: true }, (r: { sent: number; failed: number }) => `${r.sent} sent, ${r.failed} blocked/failed`);
-  };
+
+  const campaigns = data?.items || [];
 
   return (
     <div>
-      <PageHeader title="Campaigns" subtitle="Controlled batch outreach: generate personalised drafts, review them, then approve a rate-limited send."
-        actions={<Button variant="primary" onClick={() => { setForm({ name: "", productId: "", subject: tpls?.[0]?.subject ?? "", body: tpls?.[0]?.body ?? "", dailyLimit: "20" }); setCreating(true); }}><Plus className="size-4" />New campaign</Button>} />
-      {acct && !acct.capabilities.emailProvider && <div className="mb-4"><Notice tone="warn" title="No email provider configured">Campaigns operate in draft mode: generate and review drafts, then send them yourself and use &quot;Mark as sent manually&quot;. Nothing is reported as delivered.</Notice></div>}
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="h-fit">
-          <CardHeader title="All campaigns" />
-          {loading && !camps ? <TableSkeleton rows={3} cols={2} /> : !camps?.length ? <EmptyState icon={<Send className="size-5" />} title="No campaigns yet" text="Create a campaign, add qualified leads and generate drafts." /> : (
-            <ul className="divide-y">{camps.map((c) => (
-              <li key={c.id}><button onClick={() => setSel(c.id)} className={`w-full px-4 py-3 text-left hover:bg-surface-2 ${sel === c.id ? "bg-accent-soft" : ""}`}>
-                <div className="flex items-center justify-between"><span className="font-medium">{c.name}</span><Badge tone={TONE[c.status]}>{c.status}</Badge></div>
-                <p className="mt-1 text-xs text-muted">{c.stats.total} messages · {c.stats.drafts} drafts · {c.stats.sent} sent · {c.stats.replied} replied{c.stats.failed ? ` · ${c.stats.failed} failed` : ""}</p></button></li>))}</ul>
-          )}
+      <PageHeader
+        title="Campaigns"
+        subtitle="Controlled batch outreach: generate drafts for selected leads, pause/resume, daily limits and duplicate-send protection."
+        action={<Button variant="primary" onClick={() => setCreateOpen(true)}><Plus className="size-4" /> New campaign</Button>}
+      />
+
+      {loading && <div className="grid gap-4 md:grid-cols-2">{Array.from({ length: 2 }).map((_, i) => <Skeleton key={i} className="h-44" />)}</div>}
+
+      {!loading && !campaigns.length && (
+        <Card>
+          <EmptyState
+            title="No campaigns yet"
+            text="Create a campaign, then generate draft messages for your qualified leads."
+            action={<Button variant="primary" onClick={() => setCreateOpen(true)}>New campaign</Button>}
+          />
         </Card>
-        <div className="lg:col-span-2">
-          {!campaign ? <Card><EmptyState title="Select a campaign" text="Pick a campaign to manage recipients, review drafts and track sending." /></Card> : (
-            <Card>
-              <CardHeader title={campaign.name} subtitle={`Daily limit ${campaign.dailyLimit} · max 25 per batch · status ${campaign.status}`}
-                action={<div className="flex flex-wrap justify-end gap-2">
-                  <Button size="sm" onClick={() => { setPicked(new Set()); setAdding(true); }}><Users className="size-3.5" />Add recipients</Button>
-                  {campaign.status === "paused" ? <Button size="sm" loading={busy === "resume"} onClick={() => call("resume", { action: "resume" }, () => "Campaign resumed")}><Play className="size-3.5" />Resume</Button> : campaign.status !== "completed" && <Button size="sm" loading={busy === "pause"} onClick={() => call("pause", { action: "pause" }, () => "Campaign paused")}><Pause className="size-3.5" />Pause</Button>}
-                  <Button size="sm" variant="primary" loading={busy === "send"} disabled={!acct?.capabilities.emailProvider || campaign.status === "paused" || !campaign.stats.drafts} onClick={sendBatch}><Send className="size-3.5" />Approve &amp; send batch</Button></div>} />
-              <div className="grid grid-cols-4 gap-px border-b bg-line text-center text-xs">{([["Drafts", campaign.stats.drafts], ["Sent", campaign.stats.sent], ["Failed", campaign.stats.failed], ["Replied", campaign.stats.replied]] as const).map(([l, v]) => <div key={l} className="bg-surface py-2.5"><p className="text-lg font-semibold">{v}</p><p className="text-muted">{l}</p></div>)}</div>
-              {!msgs ? <TableSkeleton rows={4} cols={4} /> : <MessageTable messages={msgs} onChange={refresh} />}
-            </Card>
-          )}
+      )}
+
+      <div className="grid gap-4 md:grid-cols-2">
+        {campaigns.map((c) => (
+          <Card key={c.id}>
+            <CardHeader
+              title={c.name}
+              subtitle={`Created ${fmtDateTime(c.createdAt)} · daily limit ${c.dailyLimit ?? "—"}`}
+              action={<Badge value={c.status} />}
+            />
+            <div className="grid grid-cols-4 gap-2 p-4 text-center">
+              <Stat label="Drafts" value={c.stats.draft} />
+              <Stat label="Sent" value={c.stats.sent} />
+              <Stat label="Replies" value={c.stats.replied} tone="good" />
+              <Stat label="Failed" value={c.stats.failed} tone={c.stats.failed ? "bad" : undefined} />
+            </div>
+            <div className="flex flex-wrap gap-2 border-t border-[var(--color-border)] p-3">
+              <Button size="sm" variant="primary" onClick={() => setGenerateFor(c)}>
+                <FileEdit className="size-3.5" /> Generate drafts
+              </Button>
+              {c.status === "running" && (
+                <Button size="sm" onClick={() => act(c, "pause")} loading={busy === c.id}><Pause className="size-3.5" /> Pause</Button>
+              )}
+              {(c.status === "paused" || c.status === "draft") && (
+                <Button size="sm" onClick={() => act(c, "resume")} loading={busy === c.id}><Play className="size-3.5" /> Resume</Button>
+              )}
+              <Button size="sm" onClick={() => act(c, "complete")} loading={busy === c.id}><Rocket className="size-3.5" /> Complete</Button>
+              <Button size="sm" variant="danger" onClick={() => remove(c)} loading={busy === c.id}><Trash2 className="size-3.5" /></Button>
+              <Link href={`/outreach`} className="ml-auto self-center text-xs text-[var(--color-accent)] hover:underline">
+                Open in Outreach Studio →
+              </Link>
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      <div className="mt-4">
+        <Notice tone="info">
+          Duplicate-send prevention: one message per lead per campaign (unique index) plus a 30-day cross-campaign
+          cooldown and suppression-list checks. Failed sends are recorded with their error and can be retried.
+        </Notice>
+      </div>
+
+      <CreateCampaignModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onDone={() => { setCreateOpen(false); reload(); }}
+        templates={templates.data?.items || []}
+        products={products.data?.items || []}
+      />
+      <GenerateModal campaign={generateFor} onClose={() => setGenerateFor(null)} onDone={() => { setGenerateFor(null); reload(); }} />
+    </div>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone?: "good" | "bad" }) {
+  return (
+    <div className="rounded-lg bg-[var(--color-surface-2)] py-2">
+      <p className={`text-lg font-semibold ${tone === "good" ? "text-[var(--color-accent)]" : tone === "bad" ? "text-[var(--color-danger)]" : ""}`}>{value}</p>
+      <p className="text-[10px] text-[var(--color-muted)]">{label}</p>
+    </div>
+  );
+}
+
+function CreateCampaignModal({ open, onClose, onDone, templates, products }: {
+  open: boolean; onClose: () => void; onDone: () => void;
+  templates: Template[]; products: Product[];
+}) {
+  const [f, setF] = useState({ name: "", templateId: "", productId: "", dailyLimit: 20 });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api("/api/campaigns", {
+        body: {
+          name: f.name,
+          templateId: f.templateId || null,
+          productId: f.productId || null,
+          dailyLimit: Number(f.dailyLimit) || 20,
+        },
+      });
+      toast("ok", "Campaign created");
+      setF({ name: "", templateId: "", productId: "", dailyLimit: 20 });
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="New campaign">
+      <div className="space-y-3">
+        <TextField label="Campaign name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Q1 Houston Home Decor outreach" />
+        <SelectField label="Template" value={f.templateId} onChange={(e) => setF({ ...f, templateId: e.target.value })}>
+          <option value="">— default template —</option>
+          {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </SelectField>
+        <SelectField label="Product / catalogue" value={f.productId} onChange={(e) => setF({ ...f, productId: e.target.value })}>
+          <option value="">None</option>
+          {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </SelectField>
+        <TextField label="Daily send limit" type="number" min={1} max={500} value={f.dailyLimit} onChange={(e) => setF({ ...f, dailyLimit: Number(e.target.value) })} />
+        {err && <Notice tone="bad">{err}</Notice>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={submit} loading={busy}>Create campaign</Button>
         </div>
       </div>
-      <Modal open={creating} onClose={() => setCreating(false)} title="New campaign" size="lg" footer={<><Button onClick={() => setCreating(false)}>Cancel</Button><Button variant="primary" disabled={!form.name || !form.subject || !form.body} onClick={create}>Create campaign</Button></>}>
-        <div className="space-y-3">
-          <TextField label="Campaign name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Houston home decor importers – Q3" />
-          <div className="grid gap-3 sm:grid-cols-3">
-            <SelectField label="Product / catalogue" value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })} options={[["", "None"], ...(prods?.map((p) => [p.id, p.name] as const) ?? [])]} />
-            <SelectField label="Start from template" value="" onChange={(e) => { const t = tpls?.find((x) => x.id === e.target.value); if (t) setForm({ ...form, subject: t.subject, body: t.body }); }} options={[["", "Choose…"], ...(tpls?.map((t) => [t.id, t.name] as const) ?? [])]} />
-            <TextField label="Daily sending limit" type="number" min={1} max={100} value={form.dailyLimit} onChange={(e) => setForm({ ...form, dailyLimit: e.target.value })} />
-          </div>
-          <TextField label="Subject" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} />
-          <TextArea label="Body" rows={9} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} hint="Variables are personalised per recipient when drafts are generated." />
+    </Modal>
+  );
+}
+
+type Lead = { id: string; companyName: string | null; email: string | null; status: string };
+
+function GenerateModal({ campaign, onClose, onDone }: { campaign: Campaign | null; onClose: () => void; onDone: () => void }) {
+  const leads = useApi<{ items: Lead[] }>(campaign ? "/api/leads?pageSize=100" : null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ created: number; skipped: { leadId: string; reason: string }[] } | null>(null);
+
+  const generate = async () => {
+    if (!campaign || !selected.size) return;
+    setBusy(true);
+    try {
+      const res = await api<{ created: number; skipped: { leadId: string; reason: string }[] }>(`/api/campaigns/${campaign.id}`, {
+        body: { action: "generate_drafts", leadIds: [...selected] },
+      });
+      setResult(res);
+      toast("ok", `Created ${res.created} draft(s)`);
+      onDone();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const eligible = (leads.data?.items || []).filter((l) => l.email);
+
+  return (
+    <Modal open={!!campaign} onClose={onClose} title={`Generate drafts — ${campaign?.name || ""}`} width="max-w-2xl">
+      <div className="space-y-3">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[var(--color-muted)]">{eligible.length} lead(s) with email · send safeguards apply (suppression, duplicates, cooldown)</span>
+          <button
+            className="text-[var(--color-accent)] hover:underline"
+            onClick={() => setSelected(selected.size === eligible.length ? new Set() : new Set(eligible.map((l) => l.id)))}
+          >
+            {selected.size === eligible.length ? "Clear all" : "Select all"}
+          </button>
         </div>
-      </Modal>
-      <Modal open={adding} onClose={() => setAdding(false)} title="Add qualified leads to campaign" size="lg" footer={<><Button onClick={() => setAdding(false)}>Cancel</Button><Button variant="primary" disabled={!picked.size} loading={busy === "gen"} onClick={generate}>Generate {picked.size} draft(s)</Button></>}>
-        {!leads ? <TableSkeleton rows={4} cols={2} /> : leads.rows.filter((l) => l.email).length === 0 ? <Notice>No qualified leads with an email yet. Approve B2B leads in AI Classification first.</Notice> : (
-          <ul className="divide-y rounded-lg border">{leads.rows.filter((l) => l.email).map((l) => {
-            const already = inCampaign.has(l.id);
-            return <li key={l.id}><label className={`flex items-center gap-3 px-3 py-2.5 ${already ? "opacity-50" : "cursor-pointer hover:bg-surface-2"}`}><input type="checkbox" disabled={already} checked={picked.has(l.id)} onChange={() => setPicked((s) => { const n = new Set(s); if (n.has(l.id)) n.delete(l.id); else n.add(l.id); return n; })} /><span className="flex-1"><span className="font-medium">{l.companyName}</span><span className="block text-xs text-muted">{l.contactName} · {l.email}</span></span><Badge tone={l.emailStatus === "valid" ? "ok" : l.emailStatus === "pending" ? "warn" : "neutral"}>{l.emailStatus}</Badge>{already && <Badge>In campaign</Badge>}</label></li>;
-          })}</ul>
+        <div className="max-h-72 overflow-y-auto rounded-lg border border-[var(--color-border)]">
+          {eligible.map((l) => (
+            <label key={l.id} className="flex cursor-pointer items-center gap-2 border-b border-[var(--color-border)]/60 px-3 py-2 text-sm last:border-0 hover:bg-[var(--color-surface-2)]">
+              <input
+                type="checkbox"
+                checked={selected.has(l.id)}
+                onChange={() => {
+                  const n = new Set(selected);
+                  n.has(l.id) ? n.delete(l.id) : n.add(l.id);
+                  setSelected(n);
+                }}
+                className="accent-[var(--color-accent)]"
+              />
+              <span className="flex-1 truncate">{l.companyName || "—"}</span>
+              <span className="truncate text-xs text-[var(--color-muted)]">{l.email}</span>
+              <Badge value={l.status} />
+            </label>
+          ))}
+          {!eligible.length && <p className="px-3 py-4 text-center text-xs text-[var(--color-muted)]">No leads with email addresses.</p>}
+        </div>
+
+        {result && (
+          <Notice tone="ok">
+            {result.created} draft(s) created{result.skipped.length ? `, ${result.skipped.length} skipped (${result.skipped[0]?.reason}${result.skipped.length > 1 ? "…" : ""})` : ""}.
+          </Notice>
         )}
-      </Modal>
-    </div>
+
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Close</Button>
+          <Button variant="primary" onClick={generate} loading={busy} disabled={!selected.size}>
+            Generate {selected.size || ""} draft(s)
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

@@ -1,24 +1,13 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+import * as schema from "./schema";
 
-const databaseUrl = process.env.DATABASE_URL;
+const connectionString =
+  process.env.DATABASE_URL || "postgresql://postgres:postgres@127.0.0.1:5432/app_db";
 
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL is required");
-}
+// Pool: the UI issues parallel requests; a single Client serialises (and warns).
+const pool = new Pool({ connectionString, max: 10 });
+pool.on("error", (e) => console.error("DB pool error:", e.message));
 
-const globalForDb = globalThis as typeof globalThis & {
-  __arenaNextJsPostgresqlPool?: Pool;
-};
-
-export const pool =
-  globalForDb.__arenaNextJsPostgresqlPool ??
-  new Pool({
-    connectionString: databaseUrl,
-  });
-
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__arenaNextJsPostgresqlPool = pool;
-}
-
-export const db = drizzle(pool);
+export const db = drizzle(pool, { schema });
+export { schema };

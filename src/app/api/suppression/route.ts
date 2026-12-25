@@ -1,19 +1,45 @@
-import { and, desc, eq } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { suppressionContacts } from "@/db/schema";
-import { notFound, parseBody, route } from "@/lib/api";
-import { addSuppression } from "@/lib/outreach-service";
+import { ApiError, parseBody, route } from "@/lib/api";
 
-export const GET = route(async ({ auth }) => db.select().from(suppressionContacts).where(eq(suppressionContacts.workspaceId, auth.workspaceId)).orderBy(desc(suppressionContacts.createdAt)));
-export const POST = route(async ({ req, auth }) => {
-  const b = await parseBody(req, z.object({ email: z.string().trim().email().max(254), reason: z.enum(["manual", "bounced", "complaint"]).default("manual") }));
-  await addSuppression(auth.workspaceId, b.email, b.reason);
-  return { ok: true };
+export const GET = route(async ({ auth }) => {
+  const items = await db
+    .select()
+    .from(suppressionContacts)
+    .where(eq(suppressionContacts.workspaceId, auth.workspace.id))
+    .orderBy(sql`${suppressionContacts.createdAt} DESC`)
+    .limit(500);
+  return { items };
 });
+
+const addSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+  reason: z.enum(["unsubscribe", "bounce", "complaint", "manual"]).default("manual"),
+});
+
+export const POST = route(async ({ req, auth }) => {
+  const input = await parseBody(req, addSchema);
+  const [row] = await db
+    .insert(suppressionContacts)
+    .values({ workspaceId: auth.workspace.id, ...input })
+    .onConflictDoUpdate({
+      target: [suppressionContacts.workspaceId, suppressionContacts.email],
+      set: { reason: input.reason },
+    })
+    .returning();
+  return row;
+});
+
 export const DELETE = route(async ({ req, auth }) => {
-  const { id } = await parseBody(req, z.object({ id: z.string().uuid() }));
-  const r = await db.delete(suppressionContacts).where(and(eq(suppressionContacts.id, id), eq(suppressionContacts.workspaceId, auth.workspaceId))).returning();
-  if (!r.length) throw notFound("Suppression entry");
-  return { ok: true };
+  const url = new URL(req.url);
+  const id = url.searchParams.get("id");
+  if (!id) throw new ApiError(400, "id query param required", "validation");
+  const [row] = await db
+    .delete(suppressionContacts)
+    .where(and(eq(suppressionContacts.id, id), eq(suppressionContacts.workspaceId, auth.workspace.id)))
+    .returning({ id: suppressionContacts.id });
+  if (!row) throw new ApiError(404, "Not found", "not_found");
+  return { deleted: true };
 });

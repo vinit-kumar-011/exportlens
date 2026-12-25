@@ -1,68 +1,111 @@
-import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
 import bcrypt from "bcryptjs";
+import { cookies } from "next/headers";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { users, workspaces } from "@/db/schema";
+import { users, workspaces, type User, type Workspace } from "@/db/schema";
 
-export const SESSION_COOKIE = "ebd_session";
-const MAX_AGE = 60 * 60 * 24 * 7;
-
-export type Auth = {
-  userId: string;
-  workspaceId: string;
-  user: { id: string; name: string; email: string };
-  workspace: typeof workspaces.$inferSelect;
-};
+export const SESSION_COOKIE = "el_session";
+const MAX_AGE = 60 * 60 * 24 * 7; // 7 days
 
 function secret() {
-  const s = process.env.AUTH_SECRET;
-  if (s && s.length >= 16) return new TextEncoder().encode(s);
-  if (process.env.NODE_ENV === "production") {
-    console.warn("[auth] AUTH_SECRET is not set; using a derived fallback. Set AUTH_SECRET in production.");
-  }
-  return new TextEncoder().encode("dev-only-secret-" + (process.env.DATABASE_URL ?? "local"));
+  const s = process.env.AUTH_SECRET || "dev-secret-change-me";
+  return new TextEncoder().encode(s);
 }
 
-export const hashPassword = (pw: string) => bcrypt.hash(pw, 10);
-export const verifyPassword = (pw: string, hash: string) => bcrypt.compare(pw, hash);
+export type SessionPayload = { userId: string; workspaceId: string };
 
-export async function signSession(payload: { userId: string; workspaceId: string }) {
-  return new SignJWT(payload).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(`${MAX_AGE}s`).sign(secret());
+export async function signSession(payload: SessionPayload) {
+  return new SignJWT(payload)
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(`${MAX_AGE}s`)
+    .sign(secret());
 }
 
-export async function readSessionToken(token: string | undefined | null) {
-  if (!token) return null;
+export async function readSessionToken(token: string): Promise<SessionPayload | null> {
   try {
     const { payload } = await jwtVerify(token, secret());
-    if (typeof payload.userId !== "string" || typeof payload.workspaceId !== "string") return null;
-    return { userId: payload.userId, workspaceId: payload.workspaceId };
+    if (typeof payload.userId === "string" && typeof payload.workspaceId === "string") {
+      return { userId: payload.userId, workspaceId: payload.workspaceId };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
 export function sessionCookieOptions(req?: Request) {
-  const secure = req ? req.headers.get("x-forwarded-proto") === "https" : false;
-  return { httpOnly: true, sameSite: "lax" as const, secure, path: "/", maxAge: MAX_AGE };
+  const host = req?.headers.get("host") || "";
+  const proto = req?.headers.get("x-forwarded-proto") || "";
+  const isLocal = /^(localhost|127\.|169\.254\.|\[::1\])/i.test(host);
+  // Preview runs behind an https proxy (often inside a cross-site iframe):
+  // mark Secure + SameSite=None + Partitioned (CHIPS) so the session survives there,
+  // while plain localhost keeps a normal Lax cookie.
+  const secure = proto.includes("https") || (!isLocal && host !== "");
+  return {
+    httpOnly: true,
+    sameSite: (secure ? "none" : "lax") as "none" | "lax",
+    secure,
+    ...(secure ? { partitioned: true } : {}),
+    path: "/",
+    maxAge: MAX_AGE,
+  } as const;
 }
 
-/** Resolve the logged-in user + workspace from the session cookie (re-checked against the DB). */
-export async function getCurrentAuth(): Promise<Auth | null> {
-  const store = await cookies();
-  const session = await readSessionToken(store.get(SESSION_COOKIE)?.value);
+export async function hashPassword(pw: string) {
+  return bcrypt.hash(pw, 10);
+}
+
+export async function verifyPassword(pw: string, hash: string) {
+  return bcrypt.compare(pw, hash);
+}
+
+export type AuthContext = { user: User; workspace: Workspace };
+
+/** Extract a session token from a request: Authorization Bearer, then custom header, then cookie. */
+export function tokenFromRequest(req?: Request | null): string | null {
+  if (!req) return null;
+  const auth = req.headers.get("authorization") || "";
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    const t = auth.slice(7).trim();
+    if (t) return t;
+  }
+  const custom = req.headers.get("x-session-token");
+  if (custom && custom.trim()) return custom.trim();
+  const cookie = req.headers.get("cookie") || "";
+  for (const part of cookie.split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === SESSION_COOKIE) return decodeURIComponent(v.join("=")) || null;
+  }
+  return null;
+}
+
+/**
+ * Resolve the authenticated user/workspace for a request.
+ * Pass `req` to accept Bearer tokens (needed where cookies are blocked,
+ * e.g. third-party preview frames); falls back to the `cookies()` store.
+ */
+export async function getCurrentAuth(req?: Request | null): Promise<AuthContext | null> {
+  let token: string | null = null;
+  if (req) token = tokenFromRequest(req);
+  if (!token) {
+    try {
+      const store = await cookies();
+      token = store.get(SESSION_COOKIE)?.value || null;
+    } catch {
+      /* outside a request scope */
+    }
+  }
+  if (!token) return null;
+  const session = await readSessionToken(token);
   if (!session) return null;
   const [row] = await db
-    .select({ user: users, workspace: workspaces })
+    .select({ u: users, w: workspaces })
     .from(users)
     .innerJoin(workspaces, eq(workspaces.ownerId, users.id))
     .where(eq(users.id, session.userId))
     .limit(1);
-  if (!row || row.workspace.id !== session.workspaceId) return null;
-  return {
-    userId: row.user.id,
-    workspaceId: row.workspace.id,
-    user: { id: row.user.id, name: row.user.name, email: row.user.email },
-    workspace: row.workspace,
-  };
+  if (!row || row.w.id !== session.workspaceId) return null;
+  return { user: row.u, workspace: row.w };
 }
