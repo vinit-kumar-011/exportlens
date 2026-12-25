@@ -3,47 +3,68 @@ import { z } from "zod";
 import { db } from "@/db";
 import { users, workspaces } from "@/db/schema";
 import { ApiError, parseBody, route } from "@/lib/api";
-import { hashPassword, verifyPassword } from "@/lib/auth";
-import { logActivity } from "@/lib/activity";
-import { geminiConfigured } from "@/lib/classification";
-import { getActiveEmailProvider } from "@/lib/email-providers";
+import { cookies } from "next/headers";
+import {
+  SESSION_COOKIE, hashPassword, sessionCookieOptions, signSession, verifyPassword,
+} from "@/lib/auth";
 
+/** GET /api/account — current user + workspace settings. */
 export const GET = route(async ({ auth }) => ({
-  user: auth.user,
-  workspace: auth.workspace,
-  capabilities: {
-    gemini: geminiConfigured(),
-    emailProvider: getActiveEmailProvider()?.name ?? null,
-    zerobounce: !!process.env.ZEROBOUNCE_API_KEY,
+  user: { id: auth.user.id, email: auth.user.email, name: auth.user.name, createdAt: auth.user.createdAt },
+  workspace: {
+    id: auth.workspace.id,
+    name: auth.workspace.name,
+    senderName: auth.workspace.senderName,
+    senderEmail: auth.workspace.senderEmail,
   },
 }));
 
-const patchSchema = z.object({
+const updateSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   workspaceName: z.string().trim().min(1).max(100).optional(),
-  exportCountry: z.string().trim().max(80).optional(),
-  senderName: z.string().trim().max(120).nullable().optional(),
-  senderCompany: z.string().trim().max(150).nullable().optional(),
-  senderAddress: z.string().trim().max(300).nullable().optional(),
-  replyToEmail: z.string().trim().email().max(254).nullable().optional().or(z.literal("").transform(() => null)),
+  senderName: z.string().trim().max(100).optional(),
+  senderEmail: z.string().email().max(254).optional().or(z.literal("")),
   currentPassword: z.string().max(200).optional(),
   newPassword: z.string().min(8).max(200).optional(),
 });
 
-export const PATCH = route(async ({ req, auth }) => {
-  const i = await parseBody(req, patchSchema);
-  if (i.newPassword) {
-    const [u] = await db.select().from(users).where(eq(users.id, auth.userId));
-    if (!i.currentPassword || !(await verifyPassword(i.currentPassword, u.passwordHash))) throw new ApiError(400, "Current password is incorrect", "invalid_credentials");
-    await db.update(users).set({ passwordHash: await hashPassword(i.newPassword) }).where(eq(users.id, auth.userId));
+/** PUT /api/account — account/workspace settings, password change requires current password. */
+export const PUT = route(async ({ req, auth }) => {
+  const input = await parseBody(req, updateSchema);
+
+  let freshToken: string | null = null;
+  if (input.newPassword) {
+    if (!input.currentPassword) throw new ApiError(400, "Current password required", "validation");
+    const ok = await verifyPassword(input.currentPassword, auth.user.passwordHash);
+    if (!ok) throw new ApiError(403, "Current password is incorrect", "bad_password");
+    // Advance the session epoch: every other outstanding session is revoked.
+    // This caller receives a fresh token at the new epoch (cookie + body, the
+    // client captures body tokens automatically) so they stay signed in.
+    const newVersion = (auth.user.sessionVersion ?? 0) + 1;
+    await db
+      .update(users)
+      .set({ passwordHash: await hashPassword(input.newPassword), sessionVersion: newVersion })
+      .where(eq(users.id, auth.user.id));
+    freshToken = await signSession({
+      userId: auth.user.id, workspaceId: auth.workspace.id, sessionVersion: newVersion,
+    });
+    const store = await cookies();
+    store.set(SESSION_COOKIE, freshToken, sessionCookieOptions(req));
   }
-  if (i.name) await db.update(users).set({ name: i.name }).where(eq(users.id, auth.userId));
-  const w: Record<string, unknown> = {};
-  if (i.workspaceName) w.name = i.workspaceName;
-  for (const k of ["exportCountry", "senderName", "senderCompany", "senderAddress", "replyToEmail"] as const) {
-    if (i[k] !== undefined) w[k] = i[k] === "" ? null : i[k];
+
+  if (input.name) {
+    await db.update(users).set({ name: input.name }).where(eq(users.id, auth.user.id));
   }
-  if (Object.keys(w).length) await db.update(workspaces).set(w).where(eq(workspaces.id, auth.workspaceId));
-  await logActivity(db, { workspaceId: auth.workspaceId, userId: auth.userId }, "account", "updated", "Account / workspace settings updated");
-  return { ok: true };
+  if (input.workspaceName || input.senderName !== undefined || input.senderEmail !== undefined) {
+    await db
+      .update(workspaces)
+      .set({
+        ...(input.workspaceName ? { name: input.workspaceName } : {}),
+        ...(input.senderName !== undefined ? { senderName: input.senderName || null } : {}),
+        ...(input.senderEmail !== undefined ? { senderEmail: input.senderEmail || null } : {}),
+      })
+      .where(eq(workspaces.id, auth.workspace.id));
+  }
+
+  return freshToken ? { ok: true, token: freshToken } : { ok: true };
 });

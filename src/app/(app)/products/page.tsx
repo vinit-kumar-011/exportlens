@@ -1,79 +1,257 @@
 "use client";
-import { useRef, useState } from "react";
-import { Boxes, FileText, ImagePlus, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
-import { api, fmtDate, useApi } from "@/lib/client";
-import { Badge, Button, Card, EmptyState, ErrorState, Modal, PageHeader, Skeleton, TextArea, TextField, useUi } from "@/components/ui";
+import { useEffect, useRef, useState } from "react";
+import { Plus, Upload, FileText, Trash2, ImageIcon, Eye } from "lucide-react";
+import { api, fetchFileBlob, useApi, toast, fmtDate } from "@/lib/client";
+import { Card, CardHeader, Button, TextField, TextArea, Modal, EmptyState, PageHeader, Notice, Skeleton, Badge, AdvancedSection } from "@/components/ui";
 
-type PFile = { id: string; kind: string; filename: string; size: number; createdAt: string };
-type Product = { id: string; name: string; category: string; description: string | null; hsCode: string | null; exportPrice: string | null; moq: string | null; specifications: string | null; websiteUrl: string | null; files: PFile[]; leadCount: number };
-const EMPTY = { name: "", category: "", description: "", hsCode: "", exportPrice: "", moq: "", specifications: "", websiteUrl: "" };
-const kb = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
+type FileRow = { id: string; filename: string; mimeType: string; size: number; kind: string; createdAt: string };
+type Product = {
+  id: string; name: string; category: string | null; description: string | null;
+  hsCode: string | null; exportPrice: string | null; moq: string | null;
+  specifications: string | null; websiteUrl: string | null; createdAt: string;
+  files?: FileRow[];
+};
 
-export default function Products() {
-  const { toast, confirm } = useUi();
-  const { data, error, loading, reload } = useApi<Product[]>("/api/products");
-  const [edit, setEdit] = useState<(typeof EMPTY & { id?: string }) | null>(null);
-  const [preview, setPreview] = useState<PFile | null>(null);
-  const [busy, setBusy] = useState("");
-  const [err, setErr] = useState("");
-  const pdfRef = useRef<HTMLInputElement>(null);
-  const imgRef = useRef<HTMLInputElement>(null);
-  const target = useRef<{ id: string; kind: string } | null>(null);
-  const save = async () => {
-    if (!edit) return;
-    setBusy("save"); setErr("");
-    try { const { id, ...body } = edit; await api(id ? `/api/products/${id}` : "/api/products", { method: id ? "PATCH" : "POST", body: Object.fromEntries(Object.entries(body).map(([k, v]) => [k, v === "" && k !== "name" && k !== "category" ? null : v])) }); toast("success", id ? "Product updated" : "Product added"); setEdit(null); reload(); } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+export default function ProductsPage() {
+  const { data, loading, reload } = useApi<{ items: Product[] }>("/api/products");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [uploadFor, setUploadFor] = useState<Product | null>(null);
+  const [preview, setPreview] = useState<{ id: string; filename: string; kind: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const products = data?.items || [];
+
+  const remove = async (p: Product) => {
+    if (!confirm(`Delete product "${p.name}" and its files?`)) return;
+    setBusy(true);
+    try {
+      await api(`/api/products/${p.id}`, { method: "DELETE" });
+      toast("ok", "Product deleted");
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
-  const del = async (p: Product) => { if (!(await confirm({ title: `Delete "${p.name}"?`, message: "Its uploaded files are permanently removed and it is detached from leads. Existing messages keep their history.", confirmLabel: "Delete", danger: true }))) return; try { await api(`/api/products/${p.id}`, { method: "DELETE" }); toast("success", "Product deleted"); reload(); } catch (e) { toast("error", (e as Error).message); } };
-  const upload = async (file: File | undefined) => {
-    const t = target.current;
-    if (!file || !t) return;
-    setBusy(t.id + t.kind);
-    try { const form = new FormData(); form.set("file", file); form.set("kind", t.kind); await api(`/api/products/${t.id}/files`, { form }); toast("success", `${file.name} uploaded`); reload(); } catch (e) { toast("error", (e as Error).message); } finally { setBusy(""); if (pdfRef.current) pdfRef.current.value = ""; if (imgRef.current) imgRef.current.value = ""; }
-  };
-  const pick = (id: string, kind: string) => { target.current = { id, kind }; (kind === "image" ? imgRef : pdfRef).current?.click(); };
-  const delFile = async (f: PFile) => { if (!(await confirm({ title: `Delete ${f.filename}?`, confirmLabel: "Delete", danger: true }))) return; try { await api(`/api/files/${f.id}`, { method: "DELETE" }); reload(); } catch (e) { toast("error", (e as Error).message); } };
-  const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setEdit((s) => s && { ...s, [k]: e.target.value });
+
   return (
     <div>
-      <PageHeader title="Products & Catalogues" subtitle="Maintain your export products and PDF catalogues. Catalogues are attached to outreach emails and stored privately." actions={<Button variant="primary" onClick={() => { setErr(""); setEdit({ ...EMPTY }); }}><Plus className="size-4" />Add product</Button>} />
-      <input ref={pdfRef} type="file" accept="application/pdf,.pdf" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
-      <input ref={imgRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
-      {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <div className="grid gap-4 md:grid-cols-2">{[0, 1].map((i) => <Skeleton key={i} className="h-56" />)}</div> : !data?.length ? (
-        <Card><EmptyState icon={<Boxes className="size-5" />} title="No products yet" text="Add a product (e.g. Home Decor) and upload its catalogue PDF to attach it to outreach." action={<Button variant="primary" onClick={() => setEdit({ ...EMPTY })}>Add your first product</Button>} /></Card>
-      ) : (
-        <div className="grid gap-4 xl:grid-cols-2">{data.map((p) => {
-          const pdfs = p.files.filter((f) => f.kind === "catalogue_pdf"); const imgs = p.files.filter((f) => f.kind === "image");
-          return (
-            <Card key={p.id}>
-              <div className="flex items-start justify-between gap-3 border-b px-4 py-3"><div><h3 className="font-semibold">{p.name}</h3><div className="mt-1 flex flex-wrap gap-1.5"><Badge tone="accent">{p.category}</Badge>{p.hsCode && <Badge>HS {p.hsCode}</Badge>}<Badge>{p.leadCount} lead(s)</Badge></div></div>
-                <div className="flex gap-1"><Button size="sm" variant="ghost" aria-label="Edit product" onClick={() => { setErr(""); setEdit({ ...EMPTY, ...Object.fromEntries(Object.entries(p).map(([k, v]) => [k, typeof v === "string" ? v : ""])), id: p.id } as typeof EMPTY & { id: string }); }}><Pencil className="size-4" /></Button><Button size="sm" variant="ghost" aria-label="Delete product" onClick={() => del(p)}><Trash2 className="size-4 text-bad" /></Button></div></div>
-              <div className="space-y-3 p-4 text-sm">
-                {p.description && <p className="text-muted">{p.description}</p>}
-                <dl className="grid grid-cols-2 gap-2 text-xs"><div><dt className="text-muted">Export price</dt><dd>{p.exportPrice || "—"}</dd></div><div><dt className="text-muted">Minimum order quantity</dt><dd>{p.moq || "—"}</dd></div></dl>
-                {p.specifications && <p className="whitespace-pre-wrap text-xs text-muted">{p.specifications}</p>}
-                <div><p className="mb-1.5 text-xs font-semibold uppercase text-muted">Catalogue PDFs</p>
-                  {pdfs.length === 0 && <p className="text-xs text-muted">No catalogue uploaded – outreach for this product will have no attachment.</p>}
-                  {pdfs.map((f) => <div key={f.id} className="mb-1 flex items-center gap-2 rounded-lg border px-3 py-2"><FileText className="size-4 text-bad" /><button className="flex-1 truncate text-left hover:text-accent" onClick={() => setPreview(f)}>{f.filename}</button><span className="text-xs text-muted">{kb(f.size)} · {fmtDate(f.createdAt)}</span><button aria-label={`Delete ${f.filename}`} onClick={() => delFile(f)} className="text-muted hover:text-bad"><X className="size-4" /></button></div>)}
-                  <Button size="sm" loading={busy === p.id + "catalogue_pdf"} onClick={() => pick(p.id, "catalogue_pdf")}><Upload className="size-3.5" />Upload catalogue PDF</Button></div>
-                <div><p className="mb-1.5 text-xs font-semibold uppercase text-muted">Images</p>
-                  <div className="flex flex-wrap gap-2">{imgs.map((f) => <div key={f.id} className="group relative"><button onClick={() => setPreview(f)}><img src={`/api/files/${f.id}`} alt={f.filename} className="size-16 rounded-lg border object-cover" /></button><button aria-label={`Delete ${f.filename}`} onClick={() => delFile(f)} className="absolute -right-1.5 -top-1.5 hidden size-5 place-items-center rounded-full bg-bad text-white group-hover:grid"><X className="size-3" /></button></div>)}
-                    <Button size="sm" loading={busy === p.id + "image"} onClick={() => pick(p.id, "image")}><ImagePlus className="size-3.5" />Add image</Button></div></div>
-                {p.websiteUrl && <a href={p.websiteUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-accent hover:underline">{p.websiteUrl}</a>}
-              </div>
-            </Card>);
-        })}</div>
+      <PageHeader
+        title="Products"
+        subtitle="Your export products and their catalogue files — attach them to buyers and campaigns."
+        action={<Button variant="primary" onClick={() => setCreateOpen(true)}><Plus className="size-4" /> Add product</Button>}
+      />
+
+      {loading && <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-52" />)}</div>}
+
+      {!loading && !products.length && (
+        <Card>
+          <EmptyState
+            title="No products yet"
+            text="Add your first export product, then upload its catalogue PDF for use in outreach emails."
+            action={<Button variant="primary" onClick={() => setCreateOpen(true)}>Add product</Button>}
+          />
+        </Card>
       )}
-      <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.id ? "Edit product" : "Add product"} size="lg" footer={<><Button onClick={() => setEdit(null)}>Cancel</Button><Button variant="primary" loading={busy === "save"} disabled={!edit?.name.trim() || !edit.category.trim()} onClick={save}>Save product</Button></>}>
-        {edit && <div className="space-y-3">{err && <p role="alert" className="rounded-lg bg-bad-soft px-3 py-2 text-sm text-bad">{err}</p>}
-          <div className="grid gap-3 sm:grid-cols-2"><TextField label="Product name *" value={edit.name} onChange={set("name")} /><TextField label="Product category *" value={edit.category} onChange={set("category")} placeholder="Home Decor" />
-            <TextField label="HS code (optional)" value={edit.hsCode} onChange={set("hsCode")} /><TextField label="Export price (optional)" value={edit.exportPrice} onChange={set("exportPrice")} placeholder="USD 12 / unit FOB" />
-            <TextField label="Minimum order quantity" value={edit.moq} onChange={set("moq")} placeholder="100 units" /><TextField label="Product website URL" value={edit.websiteUrl} onChange={set("websiteUrl")} placeholder="https://" /></div>
-          <TextArea label="Description" rows={3} value={edit.description} onChange={set("description")} hint="Available in emails as {{product_description}}" /><TextArea label="Specifications" rows={3} value={edit.specifications} onChange={set("specifications")} /></div>}
-      </Modal>
-      <Modal open={!!preview} onClose={() => setPreview(null)} title={preview?.filename ?? ""} size="xl">
-        {preview && (preview.kind === "image" ? <img src={`/api/files/${preview.id}`} alt={preview.filename} className="mx-auto max-h-[70vh] rounded" /> : <iframe src={`/api/files/${preview.id}`} title={preview.filename} className="h-[70vh] w-full rounded border" />)}
-      </Modal>
+
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {products.map((p) => (
+          <Card key={p.id} className="flex flex-col">
+            <CardHeader
+              title={p.name}
+              subtitle={p.category || "Uncategorised"}
+              action={
+                <button onClick={() => remove(p)} className="rounded-md p-1 text-[var(--color-muted)] hover:text-[var(--color-danger)]" disabled={busy}>
+                  <Trash2 className="size-4" />
+                </button>
+              }
+            />
+            <div className="flex-1 space-y-2 p-4 text-sm">
+              {p.description && <p className="line-clamp-3 text-xs text-[var(--color-muted)]">{p.description}</p>}
+              <div className="flex flex-wrap gap-2 text-[11px]">
+                {p.hsCode && <span className="rounded bg-[var(--color-surface-2)] px-1.5 py-0.5">HS {p.hsCode}</span>}
+                {p.exportPrice && <span className="rounded bg-[var(--color-surface-2)] px-1.5 py-0.5">{p.exportPrice}</span>}
+                {p.moq && <span className="rounded bg-[var(--color-surface-2)] px-1.5 py-0.5">MOQ {p.moq}</span>}
+              </div>
+              <div className="space-y-1.5 pt-1">
+                {(p.files || []).map((f) => (
+                  <div key={f.id} className="flex items-center justify-between rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-xs">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {f.kind === "pdf" ? <FileText className="size-3.5 shrink-0 text-[var(--color-danger)]" /> : <ImageIcon className="size-3.5 shrink-0 text-[var(--color-accent)]" />}
+                      <span className="truncate">{f.filename}</span>
+                      <span className="shrink-0 text-[var(--color-muted)]">({Math.round(f.size / 1024)} KB)</span>
+                    </span>
+                    <span className="flex shrink-0 gap-1">
+                      <button onClick={() => setPreview({ id: f.id, filename: f.filename, kind: f.kind })} className="rounded p-1 hover:bg-[var(--color-surface-2)]" title="Preview">
+                        <Eye className="size-3.5" />
+                      </button>
+                      <button
+                        onClick={async () => {
+                          try {
+                            await api(`/api/files/${f.id}`, { method: "DELETE" });
+                            toast("ok", "File removed");
+                            reload();
+                          } catch (e) { toast("bad", (e as Error).message); }
+                        }}
+                        className="rounded p-1 hover:bg-[var(--color-surface-2)] hover:text-[var(--color-danger)]"
+                        title="Delete file"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </span>
+                  </div>
+                ))}
+                {!p.files?.length && <p className="text-[11px] text-[var(--color-muted)]">No catalogue files uploaded.</p>}
+              </div>
+            </div>
+            <div className="border-t border-[var(--color-border)] p-3">
+              <Button className="w-full" onClick={() => setUploadFor(p)}>
+                <Upload className="size-4" /> Upload catalogue
+              </Button>
+            </div>
+          </Card>
+        ))}
+      </div>
+
+      <CreateProductModal open={createOpen} onClose={() => setCreateOpen(false)} onDone={() => { setCreateOpen(false); reload(); }} />
+      <UploadModal product={uploadFor} onClose={() => setUploadFor(null)} onDone={reload} />
+      <FilePreviewModal file={preview} onClose={() => setPreview(null)} />
     </div>
+  );
+}
+
+function CreateProductModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const empty = { name: "", category: "", description: "", hsCode: "", exportPrice: "", moq: "", specifications: "", websiteUrl: "" };
+  const [f, setF] = useState(empty);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api("/api/products", { body: f });
+      toast("ok", "Product created");
+      setF(empty);
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Add product">
+      <div className="space-y-3">
+        <TextField label="Product name *" value={f.name} onChange={set("name")} placeholder="e.g. Handcrafted Wooden Wall Decor" />
+        <div className="grid grid-cols-2 gap-3">
+          <TextField label="Category" value={f.category} onChange={set("category")} placeholder="Home Decor" />
+          <TextField label="Export price" value={f.exportPrice} onChange={set("exportPrice")} placeholder="USD 12.50 / pc" />
+        </div>
+        <TextArea label="Description" rows={3} value={f.description} onChange={set("description")} />
+        <AdvancedSection summary="More details (optional)">
+          <div className="grid grid-cols-2 gap-3">
+            <TextField label="HS code" value={f.hsCode} onChange={set("hsCode")} placeholder="4420.10" />
+            <TextField label="MOQ" value={f.moq} onChange={set("moq")} placeholder="500 pcs" />
+            <TextField label="Website URL" value={f.websiteUrl} onChange={set("websiteUrl")} className="col-span-2" />
+          </div>
+          <TextArea label="Specifications" rows={3} className="mt-3" value={f.specifications} onChange={set("specifications")} />
+        </AdvancedSection>
+      </div>
+      {err && <div className="mt-3"><Notice tone="bad">{err}</Notice></div>}
+      <div className="mt-4 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" onClick={submit} loading={busy}>Create product</Button>
+      </div>
+    </Modal>
+  );
+}
+
+function UploadModal({ product, onClose, onDone }: { product: Product | null; onClose: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const upload = async (file: File) => {
+    setBusy(true); setErr("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      await api(`/api/products/${product?.id}/files`, { form });
+      toast("ok", "File uploaded");
+      onDone();
+      onClose();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={!!product} onClose={onClose} title={`Upload file — ${product?.name || ""}`}>
+      <div className="space-y-3">
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".pdf,.png,.jpg,.jpeg,.webp"
+          className="block w-full text-sm text-[var(--color-muted)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--color-surface-2)] file:px-3 file:py-1.5 file:text-sm file:font-medium"
+          onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])}
+        />
+        <Notice tone="info">PDF, PNG, JPEG or WebP · max 15 MB · magic-byte validated · stored privately per workspace.</Notice>
+        {err && <Notice tone="bad">{err}</Notice>}
+        <div className="flex justify-end">
+          <Button variant="ghost" onClick={onClose} disabled={busy}>Close</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function FilePreviewModal({ file, onClose }: { file: { id: string; filename: string; kind: string } | null; onClose: () => void }) {
+  return (
+    <Modal open={!!file} onClose={onClose} title={file?.filename || ""} width="max-w-3xl">
+      {/* Keyed by file id: each preview mounts with fresh state (no effect resets). */}
+      {file ? <FilePreviewBody key={file.id} file={file} /> : null}
+    </Modal>
+  );
+}
+
+// Fetches the file through the authenticated client and renders the blob via an
+// object URL. A bare <iframe>/<img src="/api/files/..."> would rely solely on
+// cookies, which are blocked in some preview frames — the bearer-token fetch
+// works everywhere the API client works. The object URL is revoked on unmount
+// (Modal unmounts children when closed, and the key remounts per file).
+function FilePreviewBody({ file }: { file: { id: string; filename: string; kind: string } }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    fetchFileBlob(`/api/files/${file.id}`)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [file.id]);
+
+  if (error) return <Notice tone="bad">Could not load preview: {error}</Notice>;
+  if (!src) return <div className="flex h-[30vh] items-center justify-center text-sm text-[var(--color-muted)]">Loading preview…</div>;
+  return file.kind === "pdf" ? (
+    <iframe src={src} className="h-[65vh] w-full rounded-lg border border-[var(--color-border)]" title="PDF preview" />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt={file.filename} className="mx-auto max-h-[65vh] rounded-lg" />
   );
 }

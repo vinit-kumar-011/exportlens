@@ -1,23 +1,16 @@
 import { db } from "@/db";
 import { activityLogs } from "@/db/schema";
 
-type Executor = Pick<typeof db, "insert">;
-
 export async function logActivity(
-  e: Executor,
-  a: { workspaceId: string; userId?: string | null; leadId?: string | null },
-  entity: string,
-  action: string,
+  workspaceId: string,
+  kind: string,
   message: string,
-  details: Record<string, unknown> = {},
+  meta?: Record<string, unknown>,
+  leadId?: string,
 ) {
-  await e.insert(activityLogs).values({
-    workspaceId: a.workspaceId,
-    userId: a.userId ?? null,
-    leadId: a.leadId ?? null,
-    entity,
-    action,
-    message,
-    details,
-  });
+  try {
+    await db.insert(activityLogs).values({ workspaceId, kind, message, meta: meta ?? {}, leadId });
+  } catch (e) {
+    console.error("activity log failed:", (e as Error).message);
+  }
 }

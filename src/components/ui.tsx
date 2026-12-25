@@ -1,214 +1,369 @@
 "use client";
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, Loader2, X, XCircle } from "lucide-react";
+import Link from "next/link";
+import { clsx } from "clsx";
+import { X, Inbox, CheckCircle2, AlertTriangle, ChevronRight, ChevronDown } from "lucide-react";
+import type { ReactNode, InputHTMLAttributes, TextareaHTMLAttributes, SelectHTMLAttributes, ButtonHTMLAttributes } from "react";
+import { useToasts } from "@/lib/client";
 
-export const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
-
-// ---------- Toasts + confirm ----------
-type Toast = { id: number; tone: "success" | "error" | "info"; text: string };
-type ConfirmOpts = { title: string; message?: ReactNode; confirmLabel?: string; danger?: boolean };
-const Ctx = createContext<{ toast: (tone: Toast["tone"], text: string) => void; confirm: (o: ConfirmOpts) => Promise<boolean> }>({
-  toast: () => undefined,
-  confirm: async () => false,
-});
-export const useUi = () => useContext(Ctx);
-
-export function Providers({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const [dialog, setDialog] = useState<(ConfirmOpts & { resolve: (v: boolean) => void }) | null>(null);
-  const toast = useCallback((tone: Toast["tone"], text: string) => {
-    const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, tone, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : 4000);
-  }, []);
-  const confirm = useCallback((o: ConfirmOpts) => new Promise<boolean>((resolve) => setDialog({ ...o, resolve })), []);
-  const close = (v: boolean) => { dialog?.resolve(v); setDialog(null); };
+/* ---------- Button ---------- */
+type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: "primary" | "secondary" | "ghost" | "danger";
+  size?: "sm" | "md";
+  loading?: boolean;
+};
+export function Button({ variant = "secondary", size = "md", loading, className, children, disabled, ...rest }: BtnProps) {
   return (
-    <Ctx.Provider value={{ toast, confirm }}>
-      {children}
-      <div className="no-print fixed bottom-4 right-4 z-[100] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className="fade-in flex items-start gap-2 rounded-lg border bg-surface p-3 text-sm shadow-lg">
-            {t.tone === "success" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" /> : t.tone === "error" ? <XCircle className="mt-0.5 size-4 shrink-0 text-bad" /> : <Info className="mt-0.5 size-4 shrink-0 text-info" />}
-            <span className="flex-1 break-words">{t.text}</span>
-            <button aria-label="Dismiss" onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))} className="text-muted hover:text-fg"><X className="size-4" /></button>
-          </div>
-        ))}
-      </div>
-      <Modal open={!!dialog} onClose={() => close(false)} title={dialog?.title ?? ""} size="sm"
-        footer={<><Button variant="secondary" onClick={() => close(false)}>Cancel</Button><Button variant={dialog?.danger ? "danger" : "primary"} onClick={() => close(true)}>{dialog?.confirmLabel ?? "Confirm"}</Button></>}>
-        <div className="text-sm text-muted">{dialog?.message}</div>
-      </Modal>
-    </Ctx.Provider>
-  );
-}
-
-// ---------- Primitives ----------
-type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger"; size?: "sm" | "md"; loading?: boolean };
-export function Button({ variant = "secondary", size = "md", loading, className, children, disabled, ...p }: BtnProps) {
-  const styles = {
-    primary: "bg-accent text-accent-fg hover:bg-accent-hover border-transparent",
-    secondary: "bg-surface text-fg hover:bg-surface-2 border-line",
-    ghost: "bg-transparent text-muted hover:text-fg hover:bg-surface-2 border-transparent",
-    danger: "bg-bad text-white hover:opacity-90 border-transparent",
-  }[variant];
-  return (
-    <button {...p} disabled={disabled || loading}
-      className={cn("inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium transition active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50", size === "sm" ? "h-8 px-2.5 text-[13px]" : "h-9 px-3.5 text-sm", styles, className)}>
-      {loading && <Loader2 className="size-3.5 animate-spin" />}
+    <button
+      disabled={disabled || loading}
+      className={clsx(
+        "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none",
+        size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm",
+        variant === "primary" && "bg-[var(--color-accent)] text-white hover:bg-[var(--color-accent-strong)] dark:text-[#04201d]",
+        variant === "secondary" && "border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-ink)] hover:bg-[var(--color-surface-2)]",
+        variant === "ghost" && "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]",
+        variant === "danger" && "border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-danger)] hover:bg-[var(--color-surface-2)]",
+        className,
+      )}
+      {...rest}
+    >
+      {loading && <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />}
       {children}
     </button>
   );
 }
 
-export function Card({ className, children }: { className?: string; children: ReactNode }) {
-  return <section className={cn("print-card rounded-xl border bg-surface shadow-[0_1px_2px_rgba(16,24,40,.04)]", className)}>{children}</section>;
+/* ---------- Fields ---------- */
+export function TextField({
+  label, hint, error, className, ...rest
+}: InputHTMLAttributes<HTMLInputElement> & { label?: string; hint?: string; error?: string }) {
+  return (
+    <label className={clsx("block", className)}>
+      {label && <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">{label}</span>}
+      <input
+        className={clsx(
+          "w-full rounded-lg border bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/60 outline-none transition focus:border-[var(--color-accent)]",
+          error ? "border-[var(--color-danger)]" : "border-[var(--color-border)]",
+        )}
+        {...rest}
+      />
+      {(hint || error) && <span className={clsx("mt-1 block text-xs", error ? "text-[var(--color-danger)]" : "text-[var(--color-muted)]")}>{error || hint}</span>}
+    </label>
+  );
 }
+
+export function TextArea({
+  label, hint, className, ...rest
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & { label?: string; hint?: string }) {
+  return (
+    <label className={clsx("block", className)}>
+      {label && <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">{label}</span>}
+      <textarea
+        className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/60 outline-none transition focus:border-[var(--color-accent)]"
+        {...rest}
+      />
+      {hint && <span className="mt-1 block text-xs text-[var(--color-muted)]">{hint}</span>}
+    </label>
+  );
+}
+
+export function SelectField({
+  label, className, children, ...rest
+}: SelectHTMLAttributes<HTMLSelectElement> & { label?: string }) {
+  return (
+    <label className={clsx("block", className)}>
+      {label && <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">{label}</span>}
+      <select
+        className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)] outline-none transition focus:border-[var(--color-accent)]"
+        {...rest}
+      >
+        {children}
+      </select>
+    </label>
+  );
+}
+
+/* ---------- Surfaces ---------- */
+export function Card({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <div className={clsx("rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]", className)} style={{ boxShadow: "var(--shadow-card)" }}>
+      {children}
+    </div>
+  );
+}
+
 export function CardHeader({ title, subtitle, action }: { title: ReactNode; subtitle?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b px-4 py-3">
-      <div><h2 className="text-sm font-semibold">{title}</h2>{subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}</div>
+    <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-4 py-3">
+      <div>
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {subtitle && <p className="mt-0.5 text-xs text-[var(--color-muted)]">{subtitle}</p>}
+      </div>
       {action}
     </div>
   );
 }
 
-const TONES = {
-  neutral: "bg-surface-2 text-muted", ok: "bg-ok-soft text-ok", warn: "bg-warn-soft text-warn", bad: "bg-bad-soft text-bad",
-  info: "bg-info-soft text-info", violet: "bg-violet-soft text-violet", accent: "bg-accent-soft text-accent",
-};
-export type Tone = keyof typeof TONES;
-export function Badge({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
-  return <span title={title} className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium", TONES[tone])}>{children}</span>;
-}
-
-export function Field({ label, hint, error, children, className }: { label: string; hint?: string; error?: string; children: (id: string) => ReactNode; className?: string }) {
-  const id = useId();
+export function Notice({ tone = "info", children }: { tone?: "info" | "ok" | "bad"; children: ReactNode }) {
   return (
-    <div className={className}>
-      <label htmlFor={id} className="mb-1 block text-xs font-medium text-muted">{label}</label>
-      {children(id)}
-      {error ? <p className="mt-1 text-xs text-bad">{error}</p> : hint ? <p className="mt-1 text-xs text-muted">{hint}</p> : null}
+    <div
+      className={clsx(
+        "flex items-start gap-2 rounded-lg border px-3 py-2 text-sm",
+        tone === "ok" && "border-[var(--color-accent)]/30 bg-[var(--color-accent-soft)] text-[var(--color-accent-strong)]",
+        tone === "bad" && "border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 text-[var(--color-danger)]",
+        tone === "info" && "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)]",
+      )}
+    >
+      {tone === "ok" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0" /> : tone === "bad" ? <AlertTriangle className="mt-0.5 size-4 shrink-0" /> : null}
+      <div>{children}</div>
     </div>
   );
 }
-export function TextField({ label, hint, error, className, ...p }: { label: string; hint?: string; error?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
-  return <Field label={label} hint={hint} error={error} className={className}>{(id) => <input id={id} className="input" aria-invalid={!!error} {...p} />}</Field>;
-}
-export function TextArea({ label, hint, error, className, ...p }: { label: string; hint?: string; error?: string } & React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <Field label={label} hint={hint} error={error} className={className}>{(id) => <textarea id={id} className="input" aria-invalid={!!error} {...p} />}</Field>;
-}
-export function SelectField({ label, options, className, hint, ...p }: { label: string; hint?: string; options: readonly (readonly [string, string])[] } & React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <Field label={label} className={className} hint={hint}>
-      {(id) => <select id={id} className="input" {...p}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
-    </Field>
-  );
-}
 
-export function Modal({ open, onClose, title, children, footer, size = "md" }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; size?: "sm" | "md" | "lg" | "xl" }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    document.addEventListener("keydown", onKey);
-    ref.current?.focus();
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-  if (!open) return null;
-  const w = { sm: "max-w-md", md: "max-w-xl", lg: "max-w-3xl", xl: "max-w-5xl" }[size];
+export function EmptyState({ icon, title, text, action }: { icon?: ReactNode; title: string; text?: string; action?: ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div ref={ref} tabIndex={-1} className={cn("fade-in relative flex max-h-[90vh] w-full flex-col rounded-xl border bg-surface shadow-2xl outline-none", w)}>
-        <div className="flex items-center justify-between border-b px-5 py-3.5">
-          <h2 className="text-base font-semibold">{title}</h2>
-          <button aria-label="Close" onClick={onClose} className="rounded p-1 text-muted hover:bg-surface-2 hover:text-fg"><X className="size-4" /></button>
-        </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex flex-wrap justify-end gap-2 border-t px-5 py-3">{footer}</div>}
+    <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="grid size-11 place-items-center rounded-xl bg-[var(--color-surface-2)] text-[var(--color-muted)]">
+        {icon || <Inbox className="size-5" />}
       </div>
-    </div>
-  );
-}
-
-export const Skeleton = ({ className }: { className?: string }) => <div className={cn("skeleton", className)} />;
-export function TableSkeleton({ rows = 6, cols = 5 }: { rows?: number; cols?: number }) {
-  return <div className="space-y-2 p-4">{Array.from({ length: rows }).map((_, i) => <div key={i} className="grid gap-3" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}>{Array.from({ length: cols }).map((_, j) => <Skeleton key={j} className="h-5" />)}</div>)}</div>;
-}
-
-export function EmptyState({ icon, title, text, action }: { icon?: ReactNode; title: string; text?: ReactNode; action?: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center px-6 py-10 text-center">
-      {icon && <div className="mb-3 grid size-10 place-items-center rounded-full bg-surface-2 text-muted">{icon}</div>}
-      <p className="text-sm font-medium">{title}</p>
-      {text && <p className="mt-1 max-w-md text-xs text-muted">{text}</p>}
+      <h3 className="mt-3 text-sm font-semibold">{title}</h3>
+      {text && <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--color-muted)]">{text}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+
+export function Skeleton({ className }: { className?: string }) {
+  return <div className={clsx("animate-pulse rounded-md bg-[var(--color-surface-2)]", className)} />;
+}
+
+/* ---------- Badges ---------- */
+const STATUS_STYLE: Record<string, string> = {
+  newly_discovered: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  pending_validation: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  pending_classification: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  qualified: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  needs_review: "bg-orange-500/10 text-orange-700 dark:text-orange-300",
+  contacted: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  replied: "bg-teal-500/10 text-teal-700 dark:text-teal-300",
+  interested: "bg-green-500/10 text-green-700 dark:text-green-300",
+  not_interested: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  disqualified: "bg-red-500/10 text-red-700 dark:text-red-300",
+  valid: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  invalid: "bg-red-500/10 text-red-700 dark:text-red-300",
+  risky: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  disposable: "bg-purple-500/10 text-purple-700 dark:text-purple-300",
+  unknown: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  not_tested: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  error: "bg-red-500/10 text-red-700 dark:text-red-300",
+  pending: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  B2B: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  INDIVIDUAL: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  POTENTIAL_BUSINESS: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  UNCERTAIN: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  draft: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  sent: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  failed: "bg-red-500/10 text-red-700 dark:text-red-300",
+  replied_msg: "bg-teal-500/10 text-teal-700 dark:text-teal-300",
+  running: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  paused: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  completed: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  connected: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  not_configured: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  gemini: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  rules_fallback: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  approved: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  overridden: "bg-purple-500/10 text-purple-700 dark:text-purple-300",
+};
+
+export function Badge({ value, className }: { value: string; className?: string }) {
   return (
-    <div className="m-4 flex items-center gap-3 rounded-lg border border-bad/30 bg-bad-soft p-3 text-sm text-bad">
-      <AlertTriangle className="size-4 shrink-0" /><span className="flex-1">{message}</span>
-      {onRetry && <Button size="sm" onClick={onRetry}>Retry</Button>}
-    </div>
+    <span className={clsx("inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium", STATUS_STYLE[value] || "bg-slate-500/10 text-slate-600 dark:text-slate-300", className)}>
+      {value.replace(/_/g, " ")}
+    </span>
   );
 }
 
-export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
-  return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div><h1 className="text-xl font-semibold tracking-tight">{title}</h1>{subtitle && <p className="mt-0.5 max-w-3xl text-sm text-muted">{subtitle}</p>}</div>
-      {actions && <div className="no-print flex flex-wrap items-center gap-2">{actions}</div>}
-    </div>
-  );
+export function DemoBadge() {
+  return <span className="inline-flex items-center rounded-full bg-fuchsia-500/10 px-2 py-0.5 text-[10px] font-bold tracking-wide text-fuchsia-600 dark:text-fuchsia-300">DEMO</span>;
 }
 
-export function Pagination({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
-  const pages = Math.max(1, Math.ceil(total / pageSize));
+/* ---------- Modal ---------- */
+export function Modal({ open, onClose, title, children, width = "max-w-lg" }: { open: boolean; onClose: () => void; title: string; children: ReactNode; width?: string }) {
+  if (!open) return null;
   return (
-    <div className="flex items-center justify-between border-t px-4 py-2.5 text-xs text-muted">
-      <span>{total === 0 ? "0 results" : `${(page - 1) * pageSize + 1}–${Math.min(total, page * pageSize)} of ${total}`}</span>
-      <div className="flex items-center gap-1">
-        <Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page"><ChevronLeft className="size-4" /></Button>
-        <span className="tabular px-1">Page {page} / {pages}</span>
-        <Button size="sm" variant="ghost" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page"><ChevronRight className="size-4" /></Button>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div className={`relative w-full ${width} max-h-[90vh] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]`} style={{ boxShadow: "var(--shadow-card)" }}>
+        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          <button onClick={onClose} className="rounded-md p-1 text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]">
+            <X className="size-4" />
+          </button>
+        </div>
+        <div className="p-4">{children}</div>
       </div>
     </div>
   );
 }
 
-export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: readonly (readonly [T, string])[]; value: T; onChange: (v: T) => void }) {
+/* ---------- Toasts ---------- */
+export function ToastHost() {
+  const items = useToasts();
   return (
-    <div className="mb-4 flex gap-1 overflow-x-auto border-b" role="tablist">
-      {tabs.map(([k, l]) => (
-        <button key={k} role="tab" aria-selected={value === k} onClick={() => onChange(k)}
-          className={cn("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition", value === k ? "border-accent text-fg" : "border-transparent text-muted hover:text-fg")}>{l}</button>
+    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-80 flex-col gap-2">
+      {items.map((t) => (
+        <div
+          key={t.id}
+          className={clsx(
+            "pointer-events-auto rounded-lg border px-3 py-2.5 text-sm shadow-lg",
+            t.tone === "ok"
+              ? "border-[var(--color-accent)]/40 bg-[var(--color-surface)] text-[var(--color-ink)]"
+              : "border-[var(--color-danger)]/40 bg-[var(--color-surface)] text-[var(--color-ink)]",
+          )}
+        >
+          <span className={clsx("mr-1.5 inline-block size-2 rounded-full", t.tone === "ok" ? "bg-[var(--color-accent)]" : "bg-[var(--color-danger)]")} />
+          {t.message}
+        </div>
       ))}
     </div>
   );
 }
 
-export function Notice({ tone = "info", title, children }: { tone?: "info" | "warn" | "ok" | "bad"; title?: string; children: ReactNode }) {
-  const t = { info: "bg-info-soft text-info", warn: "bg-warn-soft text-warn", ok: "bg-ok-soft text-ok", bad: "bg-bad-soft text-bad" }[tone];
+/* ---------- misc ---------- */
+export function PageHeader({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
   return (
-    <div className={cn("flex gap-2.5 rounded-lg px-3 py-2.5 text-[13px]", t)}>
-      <Info className="mt-0.5 size-4 shrink-0" />
-      <div>{title && <p className="font-semibold">{title}</p>}<div className="opacity-90">{children}</div></div>
+    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+        {subtitle && <p className="mt-0.5 text-sm text-[var(--color-muted)]">{subtitle}</p>}
+      </div>
+      {action}
     </div>
   );
 }
 
-export function Stat({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: Tone }) {
+export function KpiCard({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: string; tone?: "good" | "bad" | "warn" }) {
   return (
-    <div className="print-card rounded-xl border bg-surface p-3.5">
-      <p className="text-xs text-muted">{label}</p>
-      <p className={cn("tabular mt-1 text-2xl font-semibold tracking-tight", tone && TONES[tone].split(" ")[1])}>{value}</p>
-      {sub && <p className="mt-0.5 text-[11px] text-muted">{sub}</p>}
+    <Card className="p-4">
+      <p className="text-xs font-medium text-[var(--color-muted)]">{label}</p>
+      <p className={`mt-1 text-2xl font-semibold tracking-tight ${tone === "good" ? "text-[var(--color-accent)]" : tone === "bad" ? "text-[var(--color-danger)]" : tone === "warn" ? "text-[var(--color-warn)]" : ""}`}>
+        {value}
+      </p>
+      {sub && <p className="mt-0.5 text-[11px] text-[var(--color-muted)]">{sub}</p>}
+    </Card>
+  );
+}
+
+/* ---------- Workspace tabs, workflow stepper, progressive disclosure ---------- */
+export function SegmentTabs<T extends string>({ items, value, onChange }: {
+  items: { value: T; label: ReactNode; count?: number }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="mb-4 inline-flex max-w-full flex-wrap gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1" role="tablist">
+      {items.map((it) => (
+        <button
+          key={it.value}
+          role="tab"
+          aria-selected={value === it.value}
+          onClick={() => onChange(it.value)}
+          className={clsx(
+            "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition",
+            value === it.value
+              ? "bg-[var(--color-accent)] text-white dark:text-[#04201d]"
+              : "text-[var(--color-muted)] hover:text-[var(--color-ink)]",
+          )}
+        >
+          {it.label}
+          {typeof it.count === "number" && (
+            <span className={clsx(
+              "rounded-full px-1.5 py-px text-[10px] font-semibold",
+              value === it.value ? "bg-white/25" : "bg-[var(--color-surface)] text-[var(--color-muted)]",
+            )}>
+              {it.count}
+            </span>
+          )}
+        </button>
+      ))}
     </div>
   );
 }
 
-export const Th = ({ children, className }: { children?: ReactNode; className?: string }) => <th className={cn("whitespace-nowrap px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-muted", className)}>{children}</th>;
-export const Td = ({ children, className }: { children?: ReactNode; className?: string }) => <td className={cn("px-3 py-2.5 align-middle", className)}>{children}</td>;
+export function WorkflowStepper({ steps, activeIndex }: {
+  steps: { label: string; href: string; count?: number }[];
+  activeIndex: number;
+}) {
+  return (
+    <nav
+      aria-label="Buyer workflow"
+      className="mb-4 overflow-x-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2"
+      style={{ boxShadow: "var(--shadow-card)" }}
+    >
+      <ol className="flex min-w-max items-center">
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex items-center">
+            {i > 0 && <ChevronRight className="mx-1 size-3.5 shrink-0 text-[var(--color-muted)]/60" />}
+            <Link
+              href={s.href}
+              aria-current={i === activeIndex ? "step" : undefined}
+              className={clsx(
+                "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm transition",
+                i === activeIndex
+                  ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-accent-strong)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]",
+              )}
+            >
+              <span className={clsx(
+                "grid size-5 place-items-center rounded-full text-[10px] font-bold",
+                i === activeIndex
+                  ? "bg-[var(--color-accent)] text-white dark:text-[#04201d]"
+                  : "bg-[var(--color-surface-2)] text-[var(--color-muted)]",
+              )}>
+                {i + 1}
+              </span>
+              {s.label}
+              {typeof s.count === "number" && (
+                <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-px text-[10px] font-semibold text-[var(--color-muted)]">
+                  {s.count}
+                </span>
+              )}
+            </Link>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+export function AdvancedSection({ summary = "More options", className, children }: {
+  summary?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className={clsx("group", className)}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-[var(--color-muted)] transition hover:text-[var(--color-ink)] [&::-webkit-details-marker]:hidden">
+        <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+        {summary}
+      </summary>
+      <div className="mt-3">{children}</div>
+    </details>
+  );
+}
+
+export function LinkButton({ href, children, variant = "secondary" }: { href: string; children: ReactNode; variant?: "primary" | "secondary" }) {
+  return (
+    <Link
+      href={href}
+      className={clsx(
+        "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition",
+        variant === "primary"
+          ? "bg-[var(--color-accent)] text-white hover:bg-[var(--color-accent-strong)] dark:text-[#04201d]"
+          : "border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)]",
+      )}
+    >
+      {children}
+    </Link>
+  );
+}

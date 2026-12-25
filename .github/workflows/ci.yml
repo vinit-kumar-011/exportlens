@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d app_db"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_db
+      # Test-only secret (>= 32 chars, not a documented placeholder). Real
+      # deployments must provide their own via AUTH_SECRET.
+      AUTH_SECRET: ci-test-secret-value-0123456789abcdef
+      APP_URL: http://localhost:3000
+      STORAGE_DIR: ./storage
+      OUTREACH_PACING_MS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies (locked)
+        run: npm ci
+      - name: Initialize database (committed migrations)
+        run: npx drizzle-kit migrate
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests (Vitest against PostgreSQL)
+        run: npm test
+      - name: Production build
+        run: npm run build

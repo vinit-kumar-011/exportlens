@@ -1,45 +1,107 @@
-# API reference
+# ExportLens API Reference
 
-All endpoints are JSON REST under `/api`. Every endpoint except `POST /api/auth/*` and `POST /api/unsubscribe/:token` requires a valid session cookie (`ebd_session`, HttpOnly, SameSite=Lax) and is scoped to the caller's workspace.
+Base URL: same origin as the app. Authenticated routes accept the session JWT via
+`Authorization: Bearer <token>`, the `x-session-token` header, or the `el_session`
+httpOnly cookie (in that order). Login/register also return the JWT in the body for
+cookie-blocking preview frames; clients keep it in memory only. Sessions are revocable
+server-side: each user has a session-version epoch, and logout or a password change
+advances it, immediately invalidating every previously issued token. Success responses are `{ "data": ... }`;
+errors are `{ "error": { "message", "code", "details?" } }` — `details` carries e.g.
+send-safeguard blockers as `{ blockers: [{code, message}] }`
+with proper status codes (400 validation, 401 unauthenticated, 404 not found, 409 conflict,
+413 file too large, 429 rate-limited, 500 unexpected). A few routes return raw payloads (CSV exports, file bytes).
 
-**Success:** `{ "data": <payload> }` (CSV/file endpoints return raw bodies).
-**Error:** `{ "error": { "code": "validation_error" | "unauthorized" | "not_found" | "duplicate_found" | "send_blocked" | "rate_limited" | …, "message": "…", "details": … } }` with a matching HTTP status (400, 401, 404, 409, 422, 429, 502, 500).
+## Auth
 
-| Area | Method & path | Notes |
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| POST | `/api/auth/register` | `{name,email,password≥8,workspaceName?}` | creates user+workspace+default templates, sets cookie; rate-limited 10/10min/IP; 409 `email_taken` |
+| POST | `/api/auth/login` | `{email,password}` | rate-limited 20/5min/IP + 8/5min/email; 401 on bad credentials |
+| POST | `/api/auth/logout` | — | revokes the session server-side (advances the session-version epoch — copied tokens stop working immediately), expires the cookie (matching attributes); clients must also drop the in-memory token |
+
+## Leads
+
+| Method | Path | Notes |
 |---|---|---|
-| Auth | `POST /api/auth/register` `{name,email,password,workspaceName?}` | Creates user + private workspace + default templates; sets session cookie. Rate-limited. |
-| | `POST /api/auth/login` `{email,password}` | Rate-limited per IP and per email. |
-| | `POST /api/auth/logout` | Clears cookie. |
-| Account | `GET/PATCH /api/account` | Profile, workspace, sender identity (name, company, postal address, reply-to), password change. `GET` also reports capabilities (Gemini / email provider / ZeroBounce configured). |
-| Leads | `GET /api/leads?q&status&emailStatus&buyerType&source&origin&country&state&city&productId&sort&dir&page&pageSize` | `origin=demo|real`. `buyerType=unclassified` supported. |
-| | `POST /api/leads` `{lead, origin, duplicateDecision?, mergeIntoId?}` | Returns `409 duplicate_found` with `details` = matches (reasons: `email`, `domain`, `company_location`) unless a decision (`create`/`merge`/`skip`) is supplied. |
-| | `GET/PATCH/DELETE /api/leads/:id` | `GET` returns lead, verification history, classification history, messages, activity, linked products, possible duplicates. |
-| | `POST /api/leads/bulk` `{action: delete|status|verify|classify|assign_products, ids[], status?, productIds?, engine?: auto|rules}` | `classify` ≤ 25 ids per call. |
-| | `POST /api/leads/import` `{rows[], origin: csv_import|json_import|bulk_paste|api, dryRun, decisions{rowIndex: skip|merge|create}, defaultDecision}` | `dryRun:true` returns per-row `new|duplicate|rejected` with errors/matches and writes nothing. Commit returns `{summary, rejected[], skippedDuplicates[]}`. Transactional. |
-| | `GET /api/leads/export?<same filters>` | CSV (formula-injection safe). |
-| | `GET/POST /api/leads/duplicates` | `GET` duplicate groups; `POST {keepId, mergeIds[]}` merges (history re-parented, blanks filled) in a transaction. |
-| | `POST /api/leads/:id/classification` `{buyerType, decision: qualify|disqualify|none, note?}` | Human override / approval. Only B2B / Potential Business can be qualified. |
-| | `POST/DELETE /api/leads/:id/products` `{productId}` | Associate / detach catalogue products. |
-| Verification | `GET /api/verification?status&limit` | History with provider, level (`syntax|domain|mailbox|simulated`) and details. Trigger via `/api/leads/bulk` `verify`. |
-| Classification | `GET /api/classification` | Classification history (`source`: `gemini`, `rules_fallback`, `manual`). Trigger via `/api/leads/bulk` `classify`. |
-| Discovery | `POST /api/discovery` `{mode: live|demo, product, country, state?, city?, keywords?, buyerType?, companyType?, source}` | `live` calls the adapter; returns `requiresConfiguration:true` when credentials/adapters are unavailable. `GET` lists search history. |
-| Products | `GET/POST /api/products`, `PATCH/DELETE /api/products/:id` | Zod-validated. Delete removes stored files. |
-| | `POST /api/products/:id/files` (multipart `file`, `kind=catalogue_pdf|image`) | Signature-sniffed validation (PDF ≤ 15 MB, PNG/JPEG/WebP ≤ 5 MB). |
-| | `GET/DELETE /api/files/:id` | Authenticated, workspace-scoped; `nosniff`, `private, no-store`. |
-| Templates | `GET/POST/PATCH/DELETE /api/templates` | PATCH/DELETE take `id` in body. |
-| Messages | `GET /api/messages?campaignId&leadId&status`, `POST /api/messages` | Creates a **draft** (never sends). |
-| | `GET/PATCH/DELETE /api/messages/:id` | `GET` = rendered final email (with footer), blockers, `canSend`, attachment. Sent messages are immutable. |
-| | `POST /api/messages/:id` `{action: send|mark_sent|log_reply, approved?}` | `send` requires `approved:true`, a configured provider, sender identity, qualified lead, non-suppressed + sendable email, no send to the same address in 30 days, campaign not paused/over daily limit. |
-| Campaigns | `GET/POST /api/campaigns` | |
-| | `POST /api/campaigns/:id` `{action: generate_drafts|send_batch|pause|resume|complete}` | Unique `(campaign, lead)` index prevents duplicate messages; batch ≤ 25 with pacing. |
-| Reports | `GET /api/reports?from&to&productId&country&state&city&source&origin&format=json|csv` | Metric definitions are listed on the Reports page. |
-| Integrations | `GET /api/integrations`, `POST /api/integrations {key}` | Status + "test connection". Secrets are never returned. |
-| Suppression | `GET/POST/DELETE /api/suppression` | |
-| Unsubscribe | `POST /api/unsubscribe/:token` | Public; opaque 192-bit token; returns only a masked address. |
-| Demo | `POST /api/demo` (load), `DELETE /api/demo {reload?}` (reset) | Only `isDemo` rows are touched. |
-| Misc | `GET /api/notifications[?q=]`, `GET /api/health` | `q` = global search. |
+| GET | `/api/leads` | `?q&status&source&demo&sort&page&pageSize` → `{items,total,page}` |
+| POST | `/api/leads` | create (zod-validated) |
+| GET/PUT/DELETE | `/api/leads/:id` | single lead |
+| POST | `/api/leads/bulk` | `{action: validate\|classify\|setStatus\|delete, ids[], ...}` |
+| POST | `/api/leads/import` | `{mode:"preview"\|"save", format, content, mapping?, decisions?, skipDuplicates?}`; per-row `merge` fills only empty fields (existing values/notes preserved) and resolves its target from the preview match (`duplicateOfId`) or a batch-created lead; summary reports created/skipped/merged/rejected + `mergeDetails` |
+| GET | `/api/leads/export` | `?format=csv` — raw `text/csv` attachment |
+| GET | `/api/leads/duplicates` | union-find groups on normalized email / domain / company+location |
+| POST | `/api/leads/duplicates` | `{keepId, mergeIds[]}` data-preserving merge: history is reassigned to the survivor in one transaction; campaign-unique message conflicts are detached (`campaignId=null`), never deleted. Returns `reassigned` counts |
+| POST | `/api/leads/:id/products` | associate / disassociate a catalogue product `{productId, associate?}` (`associate` defaults to `true`; `false` disassociates) |
+| POST | `/api/leads/:id/classification` | classify this single lead (Gemini or labelled `rules_fallback`); returns the stored classification + `fallbackReason?` |
 
-## Connector architecture
+## Verification & classification
 
-`src/lib/discovery.ts` defines `DiscoveryAdapter { key, name, envVars, implemented, isConfigured(), search(params) }`. Adapters normalise provider responses into `NormalizedProspect`. Implemented: **Google Programmable Search** (`GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID`). LinkedIn, ImportYeti, trade-show/exhibitor directories, Alibaba, IndiaMART and other B2B directories are registered adapters that report *"requires configuration / no approved API"* – they never return invented data. Add a new source by implementing the interface and adding it to `ADAPTERS`.
-Email delivery uses `EmailProvider` (`src/lib/email-providers.ts`: SMTP via nodemailer, Resend). Storage uses `StorageService` (`src/lib/storage.ts`, local private disk by default).
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/verification` | `{leadIds[≤200]}` or `{allPending:true}` (one is required, else 400) → syntax/DNS-MX/(optional provider); results labelled `mailbox` vs `domain_level_only` vs `syntax_only` |
+| POST | `/api/classification` | `{leadIds[1..100]}` (required); Gemini when `GEMINI_API_KEY` is configured, else labelled `rules_fallback`. GET returns recent classification history |
+| POST | `/api/classification/:id/review` | `{status: "approved"\|"overridden", overrideType?: B2B\|INDIVIDUAL\|POTENTIAL_BUSINESS\|UNCERTAIN}` — `overrideType` is required when `status="overridden"` (400 otherwise); human review applies the effective type to the lead |
+
+## Products & files
+
+| Method | Path | Notes |
+|---|---|---|
+| GET/POST | `/api/products` | catalogue CRUD |
+| GET/PUT/DELETE | `/api/products/:id` | |
+| POST | `/api/products/:id/files` | `multipart/form-data` upload (pdf/png/jpeg/webp, magic-byte validated against the declared MIME type), max 15 MB |
+| GET | `/api/files/:id` | authenticated file bytes with content-type (`?download=1` forces attachment) |
+| DELETE | `/api/files/:id` | remove the stored file and its record |
+
+## Templates & outreach
+
+| Method | Path | Notes |
+|---|---|---|
+| GET/POST | `/api/templates` | `{{contact_name}} {{company_name}} {{product_name}} {{product_description}} {{sender_name}}` |
+| PUT `/api/templates` `{id, ...patch}` · DELETE `/api/templates?id=` | update / delete template |
+| GET/POST | `/api/messages` | list / create draft `{leadId,subject,body,templateId?,campaignId?}` |
+| POST/PUT | `/api/messages/:id` `{action:"send"}` | centralized eligibility (qualified, verified, not suppressed, 30-day cooldown from real history, quota, template vars, sender, provider, catalogue deliverable); failures recorded as `failed`. 403 `no_provider`, 409 `send_blocked`/`suppressed` (with `details.blockers`), 429 `quota_exceeded`, 502 `send_failed` |
+| POST/PUT | `/api/messages/:id` `{action:"mark_sent", override?, overrideReason?}` | records mail sent manually outside ExportLens; soft blockers require explicit `override:true` (audited in activity log); suppression/invalid address can never be overridden |
+| POST/PUT | `/api/messages/:id` `{action:"log_reply", repliedAt?}` | record a reply on the message |
+| POST/PUT | `/api/messages/:id` `{action:"update", subject?, body?}` · `{action:"delete"}` | edit draft / delete via action |
+| DELETE | `/api/messages/:id` | delete the message |
+
+## Campaigns
+
+| Method | Path | Notes |
+|---|---|---|
+| GET/POST | `/api/campaigns` | create `{name,templateId?,productId?,dailyLimit}` |
+| GET/DELETE | `/api/campaigns/:id` | |
+| PUT | `/api/campaigns/:id` | `{action: pause\|resume\|complete, dailyLimit?, name?}` lifecycle |
+| POST | `/api/campaigns/:id` | `{action:"generate_drafts", leadIds}` creates drafts only for qualified/approved, non-suppressed leads (others skipped with reasons); `{action:"send_drafts", limit?}` sends eligible drafts sequentially with pacing under an atomic quota claim — returns `{attempted, sent, failed[], skipped[], quotaRemaining}`; pause/resume/complete are also accepted here for compatibility |
+
+## Discovery
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/discovery` | connector status + search history |
+| POST | `/api/discovery` | `{mode, provider, product, keywords, country, state, city, buyerType, companyType, saveDemo?}`; configured adapters (Google CSE) return results, others return `requires_configuration` + research links (no fabricated leads, no scraping) |
+
+## Reports, overview, ops
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/reports` | `?from&to&source&country&productCategory` → totals, breakdowns, outreach rates + `definitions`. All lead-derived breakdowns respect the lead filters; `productCategory` narrows the catalogue breakdown |
+| GET | `/api/overview` | dashboard KPIs + trend + recent activity |
+| GET | `/api/notifications` | activity feed + attention counts |
+| GET | `/api/account` · PUT | profile/workspace settings, password change |
+| GET/POST | `/api/suppression` | list / add `{email, reason?: unsubscribe\|bounce\|complaint\|manual}` (upsert by email) |
+| DELETE | `/api/suppression?id=` | remove a suppression entry |
+| GET/POST | `/api/demo` · DELETE | load 18 demo leads / reset demo only |
+| GET | `/api/integrations` | provider status: `not_configured` / `not_tested` (credentials present) / `connected` / `error` — never secrets |
+| POST | `/api/integrations` | `{kind, provider}` runs a live connection test and persists the outcome for the workspace |
+| GET | `/api/health` | liveness |
+| GET/POST | `/api/unsubscribe/:token` | **public**: resolve / confirm unsubscribe. Tokens are HS256-signed, purpose-bound, expiring JWTs minted per recipient (legacy unsigned base64 tokens are rejected); POST is idempotent and also answers RFC 8058 one-click unsubscribe POSTs |
+
+## Rate limits
+
+DB-backed fixed window shared by all instances (`rate_limits` table, atomic upsert —
+see `src/lib/rate-limit.ts`; expired windows are cleaned up opportunistically):
+register 10/10min per IP, login 20/5min per IP + 8/5min per email, provider sends
+30/min per workspace. Limit failures return `429 {error:{code:"rate_limited"}}`.
+(Earlier drafts of this document listed limits that were never implemented; the list
+above is the audited reality.)

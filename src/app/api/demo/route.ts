@@ -1,10 +1,19 @@
-import { z } from "zod";
 import { route } from "@/lib/api";
-import { loadDemo, resetDemo } from "@/lib/lead-service";
+import { DEMO_LEADS, loadDemoData, resetDemoData } from "@/lib/demo-data";
+import { logActivity } from "@/lib/activity";
 
-export const POST = route(async ({ auth }) => loadDemo(auth));
-const schema = z.object({ reload: z.boolean().default(false) });
-export const DELETE = route(async ({ req, auth }) => {
-  const b = await req.json().then((j) => schema.parse(j)).catch(() => ({ reload: false }));
-  return resetDemo(auth, b.reload);
+/** POST /api/demo — load the clearly-labelled synthetic demo dataset. */
+export const POST = route(async ({ auth }) => {
+  const res = await loadDemoData(auth.workspace.id);
+  if (res.created > 0) {
+    await logActivity(auth.workspace.id, "demo.loaded", `Loaded ${res.created} DEMO-labelled prospects`);
+  }
+  return { ...res, total: DEMO_LEADS.length };
+});
+
+/** DELETE /api/demo — remove demo rows (Settings → Reset demo). */
+export const DELETE = route(async ({ auth }) => {
+  const res = await resetDemoData(auth.workspace.id);
+  await logActivity(auth.workspace.id, "demo.reset", `Removed ${res.deleted} demo prospect(s)`);
+  return res;
 });

@@ -1,41 +1,98 @@
-import { isSendableEmailStatus } from "@/lib/email-syntax";
+/** Outreach safety rails: suppression, duplicate-send prevention, pacing, unsubscribe tokens. */
+import { SignJWT, jwtVerify } from "jose";
+import { authSecretBytes } from "@/lib/auth-secret";
 
-export type SendCheckInput = {
-  approved: boolean;
-  providerConfigured: boolean;
-  senderAddressSet: boolean;
-  message: { toEmail: string; subject: string; body: string; status: string; campaignId?: string | null };
-  lead: { status: string; emailStatus: string; email: string | null };
-  campaign?: { status: string; dailyLimit: number } | null;
-  suppressed: boolean;
-  sentTodayInCampaign: number;
-  /** Count of sent messages to this address (any campaign) in the duplicate window. */
-  recentSendsToAddress: number;
-};
+export function isSuppressed(email: string, suppression: { email: string }[]): boolean {
+  const e = email.trim().toLowerCase();
+  return suppression.some((s) => s.email.trim().toLowerCase() === e);
+}
 
-export const DUPLICATE_WINDOW_DAYS = 30;
-export const MAX_BATCH_SIZE = 25;
-export const SENDABLE_LEAD_STATUSES = ["qualified", "contacted"];
+/**
+ * Duplicate-send guard: an address may not receive the same campaign twice,
+ * and a 30-day cooldown applies across campaigns.
+ */
+export function canSendTo(args: {
+  email: string;
+  suppression: { email: string }[];
+  priorSends: { email: string | null; sentAt: Date | null }[];
+  cooldownDays?: number;
+}): { ok: boolean; reason?: string } {
+  const { email, suppression, priorSends, cooldownDays = 30 } = args;
+  const e = email.trim().toLowerCase();
 
-/** Pure evaluation of every rule that must pass before an email can be sent. */
-export function evaluateSend(i: SendCheckInput): { ok: boolean; blockers: string[] } {
-  const b: string[] = [];
-  if (!i.approved) b.push("Sending requires explicit user approval");
-  if (!i.providerConfigured) b.push("No email delivery provider is configured (save as draft or mark as sent manually)");
-  if (!i.senderAddressSet) b.push("Sender name and postal address must be set in Settings (required for sender identification)");
-  if (i.message.status === "sent") b.push("Message was already sent");
-  if (!i.message.subject.trim() || !i.message.body.trim()) b.push("Subject and body are required");
-  if (/\{\{[^}]+\}\}/.test(i.message.subject + i.message.body)) b.push("Unresolved {{variables}} remain in the message");
-  if (!i.message.toEmail) b.push("Lead has no email address");
-  if (i.suppressed) b.push("Recipient is on the suppression list (unsubscribed or blocked)");
-  if (i.lead.emailStatus === "pending") b.push("Email address has not been verified yet");
-  else if (!isSendableEmailStatus(i.lead.emailStatus)) b.push(`Email status is "${i.lead.emailStatus}" and cannot be used`);
-  if (!SENDABLE_LEAD_STATUSES.includes(i.lead.status)) b.push("Lead must be approved as Qualified before outreach");
-  if (i.campaign) {
-    if (i.campaign.status === "paused") b.push("Campaign is paused");
-    if (i.campaign.status === "completed") b.push("Campaign is completed");
-    if (i.sentTodayInCampaign >= i.campaign.dailyLimit) b.push(`Daily sending limit (${i.campaign.dailyLimit}) reached for this campaign`);
+  if (isSuppressed(e, suppression)) {
+    return { ok: false, reason: "Address is on the suppression list (unsubscribe/bounce)." };
   }
-  if (i.recentSendsToAddress > 0) b.push(`An email was already sent to this address in the last ${DUPLICATE_WINDOW_DAYS} days`);
-  return { ok: b.length === 0, blockers: b };
+  const duplicate = priorSends.find(
+    (p) => (p.email || "").trim().toLowerCase() === e && p.sentAt !== null,
+  );
+  if (duplicate && duplicate.sentAt) {
+    const days = (Date.now() - duplicate.sentAt.getTime()) / 86_400_000;
+    if (days < cooldownDays) {
+      return { ok: false, reason: `Already contacted within the last ${cooldownDays} days.` };
+    }
+  }
+  return { ok: true };
+}
+
+export function remainingDailyQuota(sentToday: number, dailyLimit: number): number {
+  return Math.max(0, dailyLimit - sentToday);
+}
+
+// ---------------------------------------------------------------------------
+// Unsubscribe tokens — genuinely signed (HS256 JWT), workspace-scoped and
+// expiring. The previous scheme (base64 of `workspaceId:leadId:unsub`) was
+// forgeable by anyone who could guess two UUIDs. Tokens here cannot be
+// minted or altered without AUTH_SECRET, and verification enforces both the
+// signature and the expiry. A token is long-lived (5 years) because it lives
+// in already-delivered mail; it can be superseded by rotating AUTH_SECRET.
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UNSUBSCRIBE_TOKEN_TTL_SECONDS = 5 * 365 * 86_400;
+
+export type UnsubscribePayload = { workspaceId: string; leadId: string };
+
+export async function createUnsubscribeToken(workspaceId: string, leadId: string): Promise<string> {
+  if (!UUID_RE.test(workspaceId) || !UUID_RE.test(leadId)) {
+    throw new Error("Unsubscribe tokens require workspace and lead UUIDs");
+  }
+  return new SignJWT({ purpose: "unsubscribe", workspaceId, leadId })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(Date.now() / 1000) + UNSUBSCRIBE_TOKEN_TTL_SECONDS)
+    .sign(authSecretBytes());
+}
+
+/** Verify signature + expiry + purpose; returns null for any tampered/expired/garbage token. */
+export async function parseUnsubscribeToken(token: string): Promise<UnsubscribePayload | null> {
+  try {
+    const { payload } = await jwtVerify(token, authSecretBytes(), { algorithms: ["HS256"] });
+    if (payload.purpose !== "unsubscribe") return null;
+    const { workspaceId, leadId } = payload as { workspaceId?: unknown; leadId?: unknown };
+    if (typeof workspaceId === "string" && typeof leadId === "string" && UUID_RE.test(workspaceId) && UUID_RE.test(leadId)) {
+      return { workspaceId, leadId };
+    }
+    return null;
+  } catch {
+    return null; // bad signature, expired, malformed, or misconfigured secret — deny uniformly
+  }
+}
+
+/** Public base URL for unsubscribe links: APP_URL when set, else the request origin. */
+export function unsubscribeBaseUrl(req?: Request | null): string {
+  const fromEnv = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  if (fromEnv) return fromEnv;
+  if (req) {
+    try {
+      return new URL(req.url).origin;
+    } catch {
+      /* fall through */
+    }
+  }
+  return "";
+}
+
+export function buildUnsubscribeUrl(baseUrl: string, token: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/unsubscribe/${token}`;
 }

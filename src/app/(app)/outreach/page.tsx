@@ -1,116 +1,428 @@
 "use client";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Paperclip, Plus, Save, Trash2 } from "lucide-react";
-import { api, useApi } from "@/lib/client";
-import { Badge, Button, Card, CardHeader, EmptyState, Modal, Notice, PageHeader, SelectField, Tabs, TableSkeleton, TextArea, TextField, useUi } from "@/components/ui";
-import { MessageTable, ReviewModal, type Msg } from "@/components/message-table";
-import { TEMPLATE_VARIABLES, buildFinalEmail, leadVars, renderTemplate } from "@/lib/templates";
-import type { LeadRow } from "@/lib/lead-service";
+import { Send, Save, Eye, Plus, Trash2 } from "lucide-react";
+import { api, useApi, toast, fmtDateTime } from "@/lib/client";
+import {
+  Card, CardHeader, Button, TextField, TextArea, SelectField, Modal, EmptyState,
+  PageHeader, Notice, Badge, SegmentTabs,
+} from "@/components/ui";
+import CampaignsView from "./campaigns-view";
 
-type Template = { id: string; name: string; subject: string; body: string };
-type Product = { id: string; name: string; description: string | null; files: { id: string; kind: string; filename: string }[] };
-type Account = { user: { name: string }; workspace: { senderName: string | null; senderCompany: string | null; senderAddress: string | null; replyToEmail: string | null }; capabilities: { emailProvider: string | null } };
+type Template = { id: string; name: string; subject: string; body: string; isDefault: boolean | null };
+type Lead = { id: string; companyName: string | null; contactName: string | null; email: string | null; status: string };
+type Product = { id: string; name: string; description: string | null };
+type Message = {
+  id: string; subject: string; body: string; status: string; provider: string | null;
+  error: string | null; sentAt: string | null; createdAt: string;
+  lead?: { id: string; companyName: string | null; email: string | null; contactName: string | null };
+  product?: { id: string; name: string } | null;
+};
 
-function Studio() {
-  const sp = useSearchParams();
-  const { toast, confirm } = useUi();
-  const [tab, setTab] = useState<"compose" | "templates" | "history">("compose");
-  const [leadId, setLeadId] = useState(sp.get("leadId") ?? "");
+const VARS = ["contact_name", "company_name", "product_name", "product_description", "sender_name"];
+
+function render(text: string, vars: Record<string, string | null | undefined>): string {
+  return text.replace(/\{\{(\w+)\}\}/g, (m, k) => (vars[k] && String(vars[k]).trim() ? String(vars[k]) : m));
+}
+
+export default function OutreachPage() {
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab");
+  const [tab, setTab] = useState<"compose" | "drafts" | "history" | "campaigns" | "templates">(
+    initialTab === "campaigns" || initialTab === "templates" || initialTab === "drafts" || initialTab === "history" ? initialTab : "compose",
+  );
+
+  const templates = useApi<{ items: Template[] }>("/api/templates");
+  const leads = useApi<{ items: Lead[]; total: number }>("/api/leads?pageSize=100&status=qualified");
+  const allLeads = useApi<{ items: Lead[] }>("/api/leads?pageSize=100");
+  const products = useApi<{ items: Product[] }>("/api/products");
+  const account = useApi<{ user: { name: string }; workspace: { senderName: string | null } }>("/api/account");
+  const drafts = useApi<{ items: { message: Message }[] }>("/api/messages?status=draft");
+  const history = useApi<{ items: { message: Message; lead: Lead }[] }>("/api/messages");
+
+  const [templateId, setTemplateId] = useState("");
+  const [leadId, setLeadId] = useState("");
   const [productId, setProductId] = useState("");
-  const [tplId, setTplId] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
-  const [savedId, setSavedId] = useState<string | null>(null);
-  const [reviewId, setReviewId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [tplEdit, setTplEdit] = useState<Partial<Template> | null>(null);
-  const { data: leads } = useApi<{ rows: LeadRow[] }>("/api/leads?status=qualified&pageSize=200&sort=company&dir=asc");
-  const { data: single } = useApi<{ lead: LeadRow }>(leadId && leads && !leads.rows.some((l) => l.id === leadId) ? `/api/leads/${leadId}` : null);
-  const { data: prods } = useApi<Product[]>("/api/products");
-  const { data: tpls, reload: reloadTpls } = useApi<Template[]>("/api/templates");
-  const { data: acct } = useApi<Account>("/api/account");
-  const { data: msgs, reload: reloadMsgs, loading: ml } = useApi<Msg[]>("/api/messages");
-  const options = useMemo(() => { const r = leads?.rows ?? []; return single && !r.some((l) => l.id === single.lead.id) ? [single.lead, ...r] : r; }, [leads, single]);
-  const lead = options.find((l) => l.id === leadId);
-  const product = prods?.find((p) => p.id === productId) ?? null;
-  const sender = acct?.workspace.senderName ?? acct?.user.name;
-  const vars = lead ? leadVars(lead, product, sender) : { sender_name: sender, product_name: product?.name, product_description: product?.description };
-  const rendered = renderTemplate(body, vars);
-  const renderedSubject = renderTemplate(subject, vars);
-  const catalogue = product?.files.find((f) => f.kind === "catalogue_pdf");
-  const unresolved = [...new Set([...rendered.unresolved, ...renderedSubject.unresolved])];
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [newTemplateOpen, setNewTemplateOpen] = useState(false);
+  const [busy, setBusy] = useState("");
 
-  useEffect(() => { if (tpls?.length && !tplId && !body) { /* eslint-disable react-hooks/set-state-in-effect */ setTplId(tpls[0].id); setSubject(tpls[0].subject); setBody(tpls[0].body); } }, [tpls, tplId, body]);
-  const pickTpl = (id: string) => { setTplId(id); const t = tpls?.find((x) => x.id === id); if (t) { setSubject(t.subject); setBody(t.body); setSavedId(null); } };
-  const insert = (v: string) => setBody((b) => `${b}{{${v}}}`);
-  const saveDraft = async (open = false) => {
-    if (!lead) { toast("error", "Select a lead first"); return; }
-    setBusy(true);
+  // Seed the composer from the default template once data arrives (render-phase adjustment).
+  const templateItems = templates.data?.items;
+  const [seededTemplates, setSeededTemplates] = useState<Template[] | null>(null);
+  if (templateItems && templateItems !== seededTemplates) {
+    setSeededTemplates(templateItems);
+    if (!templateId && templateItems.length) {
+      const t = templateItems.find((x) => x.isDefault) || templateItems[0];
+      setTemplateId(t.id);
+      setSubject(t.subject);
+      setBody(t.body);
+    }
+  }
+
+  const lead = allLeads.data?.items.find((l) => l.id === leadId);
+  const product = products.data?.items.find((p) => p.id === productId);
+
+  const vars = useMemo(
+    () => ({
+      contact_name: lead?.contactName,
+      company_name: lead?.companyName,
+      product_name: product?.name,
+      product_description: product?.description?.slice(0, 400),
+      sender_name: account.data?.workspace.senderName || account.data?.user.name || "Your Name",
+    }),
+    [lead, product, account.data],
+  );
+
+  const previewSubject = render(subject, vars);
+  const previewBody = render(body, vars);
+
+  const applyTemplate = (id: string) => {
+    setTemplateId(id);
+    const t = templates.data?.items.find((x) => x.id === id);
+    if (t) {
+      setSubject(t.subject);
+      setBody(t.body);
+    }
+  };
+
+  const saveDraft = async () => {
+    if (!leadId) return toast("bad", "Choose a recipient first");
+    setBusy("draft");
     try {
-      const m = await api<{ id: string }>("/api/messages", { body: { leadId: lead.id, productId: productId || null, subject: renderedSubject.text, body: rendered.text } });
-      setSavedId(m.id); toast("success", "Draft saved – not sent"); reloadMsgs(); if (open) setReviewId(m.id);
-    } catch (e) { toast("error", (e as Error).message); } finally { setBusy(false); }
+      await api("/api/messages", { body: { leadId, productId: productId || null, subject, body } });
+      toast("ok", "Draft saved");
+      drafts.reload();
+      history.reload();
+      setTab("drafts");
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const saveTpl = async () => {
-    if (!tplEdit?.name || !tplEdit.subject || !tplEdit.body) { toast("error", "Name, subject and body are required"); return; }
-    try { await api("/api/templates", { method: tplEdit.id ? "PATCH" : "POST", body: tplEdit }); toast("success", "Template saved"); setTplEdit(null); reloadTpls(); } catch (e) { toast("error", (e as Error).message); }
+
+  const sendNow = async () => {
+    if (!leadId) return toast("bad", "Choose a recipient first");
+    setBusy("send");
+    try {
+      const msg = await api<{ id: string }>("/api/messages", { body: { leadId, productId: productId || null, subject, body } });
+      await api(`/api/messages/${msg.id}`, { body: { action: "send" } });
+      toast("ok", "Sent via configured provider");
+      history.reload();
+      setTab("history");
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
   };
-  const delTpl = async (t: Template) => { if (!(await confirm({ title: `Delete template "${t.name}"?`, confirmLabel: "Delete", danger: true }))) return; try { await api("/api/templates", { method: "DELETE", body: { id: t.id } }); reloadTpls(); } catch (e) { toast("error", (e as Error).message); } };
-  const finalPreview = buildFinalEmail(rendered.text, { name: acct?.workspace.senderName ?? acct?.user.name, company: acct?.workspace.senderCompany, address: acct?.workspace.senderAddress, replyTo: acct?.workspace.replyToEmail }, "https://…/unsubscribe/<unique-token>");
+
+  const qualified = leads.data?.items || [];
 
   return (
     <div>
-      <PageHeader title="Outreach Studio" subtitle="Compose personalised, editable emails. Nothing is ever sent without your explicit approval." />
-      {!acct?.capabilities.emailProvider && acct && <div className="mb-4"><Notice tone="warn" title="No email provider configured">You can write and save drafts, and mark emails as sent manually. Configure SMTP or Resend in Integrations to enable approved sending.</Notice></div>}
-      <Tabs value={tab} onChange={setTab} tabs={[["compose", "Composer"], ["templates", "Templates"], ["history", "Drafts & sending history"]]} />
+      <PageHeader
+        title="Outreach"
+        subtitle="Write, review and send personalised emails to qualified buyers. Nothing is sent without your approval — send safeguards always apply."
+      />
+
+      <SegmentTabs
+        value={tab}
+        onChange={setTab}
+        items={[
+          { value: "compose", label: "Compose" },
+          { value: "drafts", label: "Drafts", count: drafts.data?.items.length },
+          { value: "history", label: "Sending history" },
+          { value: "campaigns", label: "Campaigns" },
+          { value: "templates", label: "Templates", count: templates.data?.items.length },
+        ]}
+      />
+
       {tab === "compose" && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card>
-            <CardHeader title="Compose" subtitle="Variables are filled from the selected lead & product" />
+        <div className="grid gap-4 lg:grid-cols-5">
+          <Card className="lg:col-span-3">
+            <CardHeader
+              title="Composer"
+              action={<Button size="sm" onClick={() => setNewTemplateOpen(true)}><Plus className="size-3.5" /> New template</Button>}
+            />
             <div className="space-y-3 p-4">
-              <SelectField label="Recipient (qualified leads)" value={leadId} onChange={(e) => { setLeadId(e.target.value); setSavedId(null); }} options={[["", options.length ? "Select a lead…" : "No qualified leads yet"], ...options.map((l) => [l.id, `${l.companyName}${l.contactName ? ` – ${l.contactName}` : ""}${l.status !== "qualified" ? ` (${l.status})` : ""}`] as const)]} hint={lead && !lead.email ? "This lead has no email address" : undefined} />
               <div className="grid gap-3 sm:grid-cols-2">
-                <SelectField label="Product / catalogue" value={productId} onChange={(e) => { setProductId(e.target.value); setSavedId(null); }} options={[["", "None"], ...(prods?.map((p) => [p.id, p.name] as const) ?? [])]} />
-                <SelectField label="Template" value={tplId} onChange={(e) => pickTpl(e.target.value)} options={[["", "Custom"], ...(tpls?.map((t) => [t.id, t.name] as const) ?? [])]} />
+                <SelectField label="Template" value={templateId} onChange={(e) => applyTemplate(e.target.value)}>
+                  {(templates.data?.items || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </SelectField>
+                <SelectField
+                  label={qualified.length ? `Recipient — qualified leads (${qualified.length})` : "Recipient — no qualified leads yet (showing all; sending stays blocked until a lead is approved)"}
+                  value={leadId}
+                  onChange={(e) => setLeadId(e.target.value)}
+                >
+                  <option value="">Select a lead…</option>
+                  {qualified.map((l) => <option key={l.id} value={l.id}>{l.companyName || l.email} — {l.email || "no email"}</option>)}
+                  {!qualified.length && allLeads.data?.items.map((l) => <option key={l.id} value={l.id}>{l.companyName || l.email}</option>)}
+                </SelectField>
               </div>
-              <TextField label="Subject" value={subject} onChange={(e) => { setSubject(e.target.value); setSavedId(null); }} />
-              <TextArea label="Email body" rows={13} value={body} onChange={(e) => { setBody(e.target.value); setSavedId(null); }} />
-              <div className="flex flex-wrap items-center gap-1.5 text-xs"><span className="text-muted">Insert:</span>{TEMPLATE_VARIABLES.map((v) => <button key={v} onClick={() => insert(v)} className="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono hover:bg-accent-soft">{`{{${v}}}`}</button>)}</div>
-              <div className="flex flex-wrap gap-2 border-t pt-3">
-                <Button variant="primary" loading={busy} disabled={!lead || !lead.email || !subject.trim() || !body.trim()} onClick={() => saveDraft(false)}><Save className="size-4" />Save draft</Button>
-                <Button disabled={!lead || !lead.email || !subject.trim() || !body.trim()} onClick={() => saveDraft(true)}>Save &amp; review to send</Button>
-                {savedId && <Button variant="ghost" onClick={() => setReviewId(savedId)}>Open saved draft</Button>}
+              {lead && lead.status !== "qualified" && (
+                <Notice tone="info">
+                  This buyer is <b>{lead.status.replace(/_/g, " ")}</b>, not yet approved — you can save a draft, but sending stays
+                  blocked until they are qualified (approve them under Buyers → Classify). Every send is also checked against
+                  suppression, cooldown and quota safeguards.
+                </Notice>
+              )}
+              <SelectField label="Attach product catalogue (optional)" value={productId} onChange={(e) => setProductId(e.target.value)}>
+                <option value="">None</option>
+                {(products.data?.items || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </SelectField>
+              <TextField label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
+              <TextArea label="Body" rows={12} value={body} onChange={(e) => setBody(e.target.value)} />
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-[var(--color-muted)]">Variables:</span>
+                {VARS.map((v) => (
+                  <button
+                    key={v}
+                    onClick={() => setBody((b) => b + ` {{${v}}}`)}
+                    className="rounded-full border border-[var(--color-border)] px-2 py-0.5 font-mono text-[10px] hover:border-[var(--color-accent)]"
+                  >
+                    {`{{${v}}}`}
+                  </button>
+                ))}
               </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button onClick={() => setPreviewOpen(true)}><Eye className="size-4" /> Recipient preview</Button>
+                <Button variant="primary" onClick={saveDraft} loading={busy === "draft"}><Save className="size-4" /> Save draft</Button>
+                <Button variant="primary" onClick={sendNow} loading={busy === "send"} disabled={!leadId}>
+                  <Send className="size-4" /> Send now (needs provider)
+                </Button>
+              </div>
+              <Notice tone="info">
+                Without SMTP/Resend credentials, “Save draft” always works and “Send” explains itself honestly —
+                or use “Mark as sent” on a draft after sending manually elsewhere.
+              </Notice>
             </div>
           </Card>
-          <Card className="h-fit">
-            <CardHeader title="Recipient preview" subtitle={lead ? `${lead.companyName} · ${lead.email ?? "no email"}` : "Select a lead to preview"} action={lead && <Badge tone={lead.emailStatus === "valid" ? "ok" : "warn"}>email: {lead.emailStatus}</Badge>} />
-            <div className="space-y-3 p-4">
-              {unresolved.length > 0 && <Notice tone="warn" title="Unresolved variables">{unresolved.map((u) => `{{${u}}}`).join(", ")} have no value yet (select a lead/product, or set your sender name in Settings). Sending is blocked until resolved.</Notice>}
-              <div className="rounded-lg border bg-surface-2/40 p-4"><p className="text-sm font-semibold">{renderedSubject.text || <span className="text-muted">(no subject)</span>}</p><pre className="mt-3 whitespace-pre-wrap font-sans text-sm">{finalPreview}</pre></div>
-              <p className="flex items-center gap-1.5 text-xs text-muted"><Paperclip className="size-3.5" />{catalogue ? `Attachment: ${catalogue.filename}` : product ? "Selected product has no catalogue PDF uploaded" : "No attachment (choose a product with a catalogue PDF)"}</p>
-              <p className="text-xs text-muted">Footer (sender identification + unsubscribe link) is added automatically to every sent email.</p>
+
+          <Card className="lg:col-span-2">
+            <CardHeader title="Live recipient preview" subtitle={lead ? `${lead.contactName || "there"} at ${lead.companyName || "—"}` : "Select a recipient"} />
+            <div className="p-4">
+              <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-4">
+                <p className="text-xs text-[var(--color-muted)]">To: {lead?.email || "—"}</p>
+                <p className="mt-2 text-sm font-semibold">{previewSubject || "Subject…"}</p>
+                <pre className="mt-3 whitespace-pre-wrap font-sans text-sm leading-relaxed">{previewBody || "Body…"}</pre>
+                {!!product && (
+                  <div className="mt-3 flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-xs">
+                    📎 Catalogue: <b>{product.name}</b>
+                  </div>
+                )}
+              </div>
+              {lead && !lead.email && <div className="mt-3"><Notice tone="bad">Selected lead has no email address.</Notice></div>}
             </div>
           </Card>
         </div>
       )}
-      {tab === "templates" && (
-        <Card><CardHeader title="Email templates" action={<Button size="sm" variant="primary" onClick={() => setTplEdit({ name: "", subject, body })}><Plus className="size-3.5" />New template</Button>} />
-          {!tpls ? <TableSkeleton rows={3} cols={2} /> : tpls.length === 0 ? <EmptyState title="No templates" /> : <ul className="divide-y">{tpls.map((t) => (
-            <li key={t.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3"><div className="min-w-0"><p className="font-medium">{t.name}</p><p className="truncate text-xs text-muted">{t.subject}</p></div>
-              <div className="flex gap-1"><Button size="sm" onClick={() => { pickTpl(t.id); setTab("compose"); }}>Use</Button><Button size="sm" onClick={() => setTplEdit(t)}>Edit</Button><Button size="sm" variant="ghost" aria-label="Delete template" onClick={() => delTpl(t)}><Trash2 className="size-3.5 text-bad" /></Button></div></li>))}</ul>}
+
+      {tab === "drafts" && (
+        <Card>
+          <CardHeader title="Drafts" subtitle="Review, edit, send or mark as sent" />
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-[var(--color-border)] text-left text-xs text-[var(--color-muted)]">
+                  <th className="px-4 py-2.5 font-medium">Recipient</th>
+                  <th className="px-4 py-2.5 font-medium">Subject</th>
+                  <th className="px-4 py-2.5 font-medium">Created</th>
+                  <th className="px-4 py-2.5 font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(drafts.data?.items || []).map(({ message: m }) => (
+                  <tr key={m.id} className="border-b border-[var(--color-border)]/60 last:border-0">
+                    <td className="px-4 py-2.5">
+                      <a href={`/buyers/${m.lead?.id}`} className="font-medium hover:text-[var(--color-accent)]">{m.lead?.companyName || "—"}</a>
+                      <p className="text-xs text-[var(--color-muted)]">{m.lead?.email}</p>
+                    </td>
+                    <td className="px-4 py-2.5">{m.subject}</td>
+                    <td className="px-4 py-2.5 text-xs text-[var(--color-muted)]">{fmtDateTime(m.createdAt)}</td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex gap-1.5">
+                        <Button size="sm" variant="primary" loading={busy === m.id} onClick={async () => {
+                          setBusy(m.id);
+                          try {
+                            await api(`/api/messages/${m.id}`, { body: { action: "send" } });
+                            toast("ok", "Sent");
+                            drafts.reload(); history.reload();
+                          } catch (e) { toast("bad", (e as Error).message); } finally { setBusy(""); }
+                        }}>Send</Button>
+                        <Button size="sm" loading={busy === `m${m.id}`} onClick={async () => {
+                          setBusy(`m${m.id}`);
+                          try {
+                            await api(`/api/messages/${m.id}`, { body: { action: "mark_sent" } });
+                            toast("ok", "Marked as sent");
+                            drafts.reload(); history.reload();
+                          } catch (e) {
+                            const err = e as { message: string; status?: number; details?: { requiresOverride?: boolean; blockers?: { message: string }[] } };
+                            const blockers = err.details?.blockers || [];
+                            if (err.status === 409 && err.details?.requiresOverride) {
+                              const list = blockers.map((b) => `• ${b.message}`).join("\n");
+                              if (confirm(`This draft has send-safeguard problems:\n${list}\n\nIf you already sent it manually outside ExportLens, confirm to record it as sent (the override is logged).`)) {
+                                try {
+                                  await api(`/api/messages/${m.id}`, { body: { action: "mark_sent", override: true, overrideReason: "Confirmed in Outreach Studio" } });
+                                  toast("ok", "Marked as sent (override recorded)");
+                                  drafts.reload(); history.reload();
+                                } catch (e2) { toast("bad", (e2 as Error).message); }
+                              }
+                            } else {
+                              toast("bad", err.message);
+                            }
+                          } finally { setBusy(""); }
+                        }}>Mark sent</Button>
+                        <Button size="sm" variant="danger" onClick={async () => {
+                          if (!confirm("Delete this draft?")) return;
+                          await api(`/api/messages/${m.id}`, { method: "DELETE" });
+                          drafts.reload();
+                        }}><Trash2 className="size-3.5" /></Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {!(drafts.data?.items || []).length && (
+                  <tr><td colSpan={4}><EmptyState title="No drafts" text="Compose an email and press “Save draft”." /></td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </Card>
       )}
-      {tab === "history" && <Card><CardHeader title="Drafts & sending history" subtitle="Drafted ≠ sent. Delivery status reflects only what this app can confirm." />{ml && !msgs ? <TableSkeleton /> : <MessageTable messages={msgs ?? []} onChange={reloadMsgs} />}</Card>}
-      <Modal open={!!tplEdit} onClose={() => setTplEdit(null)} title={tplEdit?.id ? "Edit template" : "New template"} size="lg" footer={<><Button onClick={() => setTplEdit(null)}>Cancel</Button><Button variant="primary" onClick={saveTpl}>Save template</Button></>}>
-        {tplEdit && <div className="space-y-3"><TextField label="Template name" value={tplEdit.name ?? ""} onChange={(e) => setTplEdit({ ...tplEdit, name: e.target.value })} /><TextField label="Subject" value={tplEdit.subject ?? ""} onChange={(e) => setTplEdit({ ...tplEdit, subject: e.target.value })} /><TextArea label="Body" rows={12} value={tplEdit.body ?? ""} onChange={(e) => setTplEdit({ ...tplEdit, body: e.target.value })} hint={`Variables: ${TEMPLATE_VARIABLES.map((v) => `{{${v}}}`).join("  ")}`} /></div>}
+
+      {tab === "history" && (
+        <Card>
+          <CardHeader title="Sending history" subtitle="Delivery status is provider-accepted unless a reply is logged manually" />
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-[var(--color-border)] text-left text-xs text-[var(--color-muted)]">
+                  <th className="px-4 py-2.5 font-medium">Recipient</th>
+                  <th className="px-4 py-2.5 font-medium">Subject</th>
+                  <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="px-4 py-2.5 font-medium">Provider</th>
+                  <th className="px-4 py-2.5 font-medium">Sent</th>
+                  <th className="px-4 py-2.5 font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(history.data?.items || []).filter(({ message }) => message.status !== "draft").map(({ message: m, lead: l }) => (
+                  <tr key={m.id} className="border-b border-[var(--color-border)]/60 last:border-0">
+                    <td className="px-4 py-2.5">{l?.companyName || "—"}<p className="text-xs text-[var(--color-muted)]">{l?.email}</p></td>
+                    <td className="px-4 py-2.5 text-xs">{m.subject}</td>
+                    <td className="px-4 py-2.5"><Badge value={m.status} /> {m.error && <span className="ml-1 text-[10px] text-[var(--color-danger)]">{m.error.slice(0, 60)}</span>}</td>
+                    <td className="px-4 py-2.5 text-xs text-[var(--color-muted)]">{m.provider || "—"}</td>
+                    <td className="px-4 py-2.5 text-xs text-[var(--color-muted)]">{fmtDateTime(m.sentAt || m.createdAt)}</td>
+                    <td className="px-4 py-2.5">
+                      {m.status === "sent" && (
+                        <Button size="sm" onClick={async () => {
+                          try {
+                            await api(`/api/messages/${m.id}`, { body: { action: "log_reply" } });
+                            toast("ok", "Reply logged");
+                            history.reload();
+                          } catch (e) { toast("bad", (e as Error).message); }
+                        }}>Log reply</Button>
+                      )}
+                      {m.status === "replied" && <span className="text-xs text-[var(--color-accent)]">✓ replied {fmtDateTime(m.sentAt)}</span>}
+                    </td>
+                  </tr>
+                ))}
+                {!(history.data?.items || []).length && (
+                  <tr><td colSpan={6}><EmptyState title="No outreach yet" text="Drafts and sends will appear here." /></td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {tab === "templates" && (
+        <Card>
+          <CardHeader
+            title="Email templates"
+            subtitle="Reusable messages — apply one in the composer"
+            action={<Button size="sm" variant="primary" onClick={() => setNewTemplateOpen(true)}><Plus className="size-3.5" /> New template</Button>}
+          />
+          <div>
+            {(templates.data?.items || []).map((t) => (
+              <div key={t.id} className="flex items-center justify-between gap-3 border-b border-[var(--color-border)]/60 px-4 py-3 last:border-0">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">
+                    {t.name}
+                    {t.isDefault && <span className="ml-2 text-[11px] font-normal text-[var(--color-muted)]">(default)</span>}
+                  </p>
+                  <p className="truncate text-xs text-[var(--color-muted)]">{t.subject}</p>
+                </div>
+                <Button size="sm" className="shrink-0" onClick={() => { applyTemplate(t.id); setTab("compose"); }}>
+                  Use in composer
+                </Button>
+              </div>
+            ))}
+            {templates.data && !templates.data.items.length && (
+              <EmptyState
+                title="No templates yet"
+                text="Create a reusable message once, then personalise it per buyer in the composer."
+                action={<Button variant="primary" onClick={() => setNewTemplateOpen(true)}>New template</Button>}
+              />
+            )}
+          </div>
+        </Card>
+      )}
+
+      {tab === "campaigns" && <CampaignsView embedded />}
+
+      {/* recipient preview modal */}
+      <Modal open={previewOpen} onClose={() => setPreviewOpen(false)} title="Recipient preview" width="max-w-xl">
+        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-4">
+          <p className="text-xs text-[var(--color-muted)]">From: {vars.sender_name} · To: {lead?.email || "—"}</p>
+          <p className="mt-2 font-semibold">{previewSubject}</p>
+          <pre className="mt-3 whitespace-pre-wrap font-sans text-sm leading-relaxed">{previewBody}</pre>
+        </div>
+        <div className="mt-3 text-[11px] text-[var(--color-muted)]">
+          Unreplaced variables remain visible as {"{{var}}"} so you can spot missing data before sending.
+        </div>
       </Modal>
-      {reviewId && <ReviewModal id={reviewId} onClose={() => setReviewId(null)} onChange={reloadMsgs} />}
+
+      <NewTemplateModal open={newTemplateOpen} onClose={() => setNewTemplateOpen(false)} onDone={() => { setNewTemplateOpen(false); templates.reload(); }} />
     </div>
   );
 }
 
-export default function OutreachPage() {
-  return <Suspense fallback={<TableSkeleton />}><Studio /></Suspense>;
+function NewTemplateModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: "", subject: "", body: "" });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api("/api/templates", { body: f });
+      toast("ok", "Template saved");
+      setF({ name: "", subject: "", body: "" });
+      onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="New template" width="max-w-xl">
+      <div className="space-y-3">
+        <TextField label="Template name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+        <TextField label="Subject" value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} />
+        <TextArea label="Body" rows={10} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} hint={`Available variables: ${VARS.map((v) => `{{${v}}}`).join(" ")}`} />
+        {err && <Notice tone="bad">{err}</Notice>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={submit} loading={busy}>Save template</Button>
+        </div>
+      </div>
+    </Modal>
+  );
 }

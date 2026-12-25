@@ -1,45 +1,91 @@
-import type { LeadInput } from "@/lib/leads-core";
+import type { LeadStatus } from "@/db/schema";
 
-/**
- * SYNTHETIC demonstration prospects. None of these companies, people or domains are real
- * (all use the reserved ".example" TLD). They are always stored with isDemo=true / origin "demo".
- */
-type DemoIn = Partial<LeadInput> & { companyName: string };
-const d = (x: DemoIn): LeadInput =>
-  ({
-    ...x,
-    sourcePlatform: "demo",
-    sourceUrl: "https://demo.example/synthetic-dataset",
-    country: x.country ?? "United States",
-  }) as LeadInput;
+/** ~18 clearly-labelled synthetic prospects on reserved .example domains. */
+export type DemoLead = {
+  companyName: string;
+  contactName: string;
+  jobTitle: string;
+  website: string;
+  email: string;
+  phone: string;
+  country: string;
+  state: string;
+  city: string;
+  productInterest: string;
+  buyerCategory: string;
+  sourcePlatform: string;
+  sourceUrl: string;
+  notes: string;
+  status: LeadStatus;
+};
 
-export const DEMO_PROSPECTS: LeadInput[] = [
-  d({ companyName: "Lone Star Home Decor Imports", contactName: "Marcus Webb", jobTitle: "Head Buyer", website: "https://www.lonestarhomedecor.example", email: "marcus.webb@lonestarhomedecor.example", phone: "+1 713 555 0101", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Importer", notes: "Wholesale importer of handcrafted home decor from South Asia. Supplies independent boutiques across Texas." }),
-  d({ companyName: "Bayou City Wholesale Gifts LLC", contactName: "Priya Raman", jobTitle: "Purchasing Manager", website: "https://www.bayoucitygifts.example", email: "purchasing@bayoucitygifts.example", phone: "+1 713 555 0102", state: "Texas", city: "Houston", productInterest: "Home Decor, Gifts", buyerCategory: "Wholesaler", notes: "Wholesale distributor of gifts and decorative home accessories to retailers." }),
-  d({ companyName: "Gulf Coast Interiors & Decor", contactName: "Elena Ortiz", jobTitle: "Owner", website: "https://www.gulfcoastinteriors.example", email: "elena@gulfcoastinteriors.example", phone: "+1 713 555 0103", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Retailer", notes: "Interior decor store and design showroom with two Houston locations." }),
-  d({ companyName: "Harmony Singing Bowls Co", contactName: "Daniel Kim", jobTitle: "Founder", website: "https://www.harmonybowls.example", email: "daniel@harmonybowls.example", state: "Texas", city: "Austin", productInterest: "Singing Bowls", buyerCategory: "Retailer", notes: "Online and boutique retailer of singing bowls, meditation and wellness products." }),
-  d({ companyName: "Space City Sound Healing Supply", contactName: "Rachel Hunt", jobTitle: "Product Sourcing Lead", website: "https://www.spacecitysound.example", email: "sourcing@spacecitysound.example", state: "Texas", city: "Houston", productInterest: "Singing Bowls", buyerCategory: "Distributor", notes: "Distributor of sound healing instruments to yoga studios and wellness stores; imports directly from Nepal and India." }),
-  d({ companyName: "Texas Artisan Trading Company", contactName: "Jim Calloway", jobTitle: "Director of Purchasing", website: "https://www.texasartisantrading.example", email: "jim.calloway@texasartisantrading.example", state: "Texas", city: "Dallas", productInterest: "Home Decor, Handicrafts", buyerCategory: "Importer", notes: "Trading company importing artisan handicrafts and decor for national retailers." }),
-  d({ companyName: "Lone Star Home Decor Imports Inc.", contactName: "Marcus Webb", jobTitle: "Buyer", website: "https://lonestarhomedecor.example/", email: "buying@lonestarhomedecor.example", state: "Texas", city: "Houston", productInterest: "Home Decor", notes: "Possible duplicate record for duplicate-detection testing (same domain and company)." }),
-  d({ companyName: "Magnolia Home & Garden Market", contactName: "Sophie Laurent", jobTitle: "Merchandising Manager", website: "https://www.magnoliahomemarket.example", email: "sophie@magnoliahomemarket.example", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Retailer", notes: "Home and garden retailer buying seasonal decor." }),
-  d({ companyName: "Pearland Boutique Gifts", contactName: "Angela Moore", jobTitle: "Store Owner", website: "https://www.pearlandgifts.example", email: "angela@risky-pearlandgifts.example", state: "Texas", city: "Pearland", productInterest: "Home Decor, Gifts", buyerCategory: "Retailer", notes: "Independent gift boutique." }),
-  d({ companyName: "Metro Wholesale Distributors", contactName: "Victor Alvarez", jobTitle: "Procurement Director", website: "https://www.metrowholesale.example", email: "valvarez@metrowholesale.example", state: "California", city: "Los Angeles", productInterest: "Home Decor", buyerCategory: "Distributor", notes: "Large wholesale distribution company, imports containers of decor and furniture." }),
-  d({ companyName: "Serenity Yoga & Wellness Studio", contactName: "Hannah Brooks", jobTitle: "Studio Manager", website: "https://www.serenityyoga.example", email: "info@serenityyoga.example", state: "Texas", city: "Houston", productInterest: "Singing Bowls", notes: "Yoga studio that also sells meditation accessories in its shop." }),
-  d({ companyName: "Tom Henderson", contactName: "Tom Henderson", jobTitle: "Student", email: "tom.henderson.demo@gmail.com", state: "Texas", city: "Houston", productInterest: "Singing Bowls", notes: "Looking for a singing bowl for personal use at home. Individual consumer." }),
-  d({ companyName: "Linda Park", contactName: "Linda Park", email: "linda.park.demo@yahoo.com", state: "Texas", city: "Katy", productInterest: "Home Decor", notes: "Hobby decorator, gift for a friend, single piece." }),
-  d({ companyName: "Quick Auto Repair Houston", contactName: "Ray Dawson", jobTitle: "Service Manager", website: "https://www.quickautohouston.example", email: "ray@quickautohouston.example", state: "Texas", city: "Houston", notes: "Automotive repair shop. Not related to decor products." }),
-  d({ companyName: "Northside Accounting Group", contactName: "Beth Collins", jobTitle: "Partner", website: "https://www.northsideaccounting.example", email: "beth@northsideaccounting.example", state: "Texas", city: "Houston", notes: "Accounting and tax services firm." }),
-  d({ companyName: "Cypress Creek Home Store", contactName: "Olivia Grant", jobTitle: "Buyer", website: "https://www.cypresscreekhome.example", email: "olivia@invalid-cypresscreekhome.example", state: "Texas", city: "Cypress", productInterest: "Home Decor", buyerCategory: "Retailer", notes: "Home furnishings store. Email address intentionally flagged invalid in the demo simulation." }),
-  d({ companyName: "Zenith Imports Group", contactName: "Samir Patel", website: "https://www.zenithimports.example", email: "samir@temp-zenithimports.example", state: "Texas", city: "Sugar Land", productInterest: "Home Decor, Singing Bowls", notes: "Imports group, limited info available." }),
-  d({ companyName: "Riverwalk Collectibles", email: "hello@riverwalkcollectibles.example", state: "Texas", city: "San Antonio", sourcePlatform: "demo", notes: "Little information available about this prospect." }),
+export const DEMO_LEADS: DemoLead[] = [
+  { companyName: "Lone Star Home Imports LLC", contactName: "Martha Alvarez", jobTitle: "Purchasing Manager", website: "https://lonestar-home.example.com", email: "purchasing@lonestar-home.example.com", phone: "+1-713-555-0101", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Importer", sourcePlatform: "importyeti", sourceUrl: "https://www.importyeti.com/", notes: "DEMO: imports Indian home decor, 3 shipments/yr", status: "pending_classification" },
+  { companyName: "Bayou City Interiors", contactName: "Derek Nguyen", jobTitle: "Owner", website: "https://bayoucity-interiors.example.com", email: "derek@bayoucity-interiors.example.com", phone: "+1-713-555-0102", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Retailer", sourcePlatform: "google", sourceUrl: "https://www.google.com/", notes: "DEMO: retail interior store, buys direct", status: "pending_classification" },
+  { companyName: "Texas Trading & Supply Co", contactName: "Priya Raman", jobTitle: "Head of Sourcing", website: "https://texastrading.example.com", email: "sourcing@texastrading.example.com", phone: "+1-713-555-0103", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Wholesaler", sourcePlatform: "linkedin", sourceUrl: "https://www.linkedin.com/", notes: "DEMO: wholesale home goods across Texas", status: "pending_classification" },
+  { companyName: "Gulf Coast Distributors Inc", contactName: "Robert Coleman", jobTitle: "VP Procurement", website: "https://gulfcoast-dist.example.com", email: "rcoleman@gulfcoast-dist.example.com", phone: "+1-713-555-0104", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Distributor", sourcePlatform: "trade_show", sourceUrl: "https://www.example-show.example.com/", notes: "DEMO: met at Dallas Market Center", status: "pending_classification" },
+  { companyName: "Sound & Serenity Retail", contactName: "Aisha Bello", jobTitle: "Buyer", website: "https://soundserenity.example.com", email: "aisha@soundserenity.example.com", phone: "+1-713-555-0105", country: "United States", state: "Texas", city: "Houston", productInterest: "Singing Bowls", buyerCategory: "Retailer", sourcePlatform: "google", sourceUrl: "https://www.google.com/", notes: "DEMO: wellness retail, singing bowls + incense", status: "pending_classification" },
+  { companyName: "Hill Country Home Goods", contactName: "Tom Whitaker", jobTitle: "Purchasing Director", website: "https://hillcountry-home.example.com", email: "buy@hillcountry-home.example.com", phone: "+1-512-555-0106", country: "United States", state: "Texas", city: "Austin", productInterest: "Home Decor", buyerCategory: "Importer", sourcePlatform: "importyeti", sourceUrl: "https://www.importyeti.com/", notes: "DEMO: Austin-based importer", status: "pending_classification" },
+  { companyName: "DallaDecor Wholesale", contactName: "Sofia Marchetti", jobTitle: "Category Manager", website: "https://dalladecor.example.com", email: "sofia@dalladecor.example.com", phone: "+1-214-555-0107", country: "United States", state: "Texas", city: "Dallas", productInterest: "Home Decor", buyerCategory: "Wholesaler", sourcePlatform: "alibaba", sourceUrl: "https://www.alibaba.com/", notes: "DEMO: wholesale decor, queries Indian suppliers", status: "pending_classification" },
+  { companyName: "Museum District Decor", contactName: "James Porter", jobTitle: "Store Manager", website: "https://museumdistrict-decor.example.com", email: "james@museumdistrict-decor.example.com", phone: "+1-713-555-0108", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Retailer", sourcePlatform: "manual", sourceUrl: "", notes: "DEMO: manual research from Google Maps", status: "pending_classification" },
+  { companyName: "Karma Home Collective", contactName: "Nina Patel", jobTitle: "Founder", website: "https://karmacollective.example.com", email: "nina@karmacollective.example.com", phone: "+1-713-555-0109", country: "United States", state: "Texas", city: "Houston", productInterest: "Singing Bowls", buyerCategory: "Import-Export", sourcePlatform: "linkedin", sourceUrl: "https://www.linkedin.com/", notes: "DEMO: imports meditation & sound-healing products", status: "pending_classification" },
+  { companyName: "Red River Retail Group", contactName: "Kevin O'Brien", jobTitle: "Sourcing Lead", website: "https://redriver-retail.example.com", email: "kevin@redriver-retail.example.com", phone: "+1-214-555-0110", country: "United States", state: "Illinois", city: "Chicago", productInterest: "Home Decor", buyerCategory: "Retail Chain", sourcePlatform: "exhibitor", sourceUrl: "https://www.example-expo.example.com/", notes: "DEMO:12-store chain", status: "pending_classification" },
+  { companyName: "Etsy Seller – Home Accents", contactName: "Sarah Klein", jobTitle: "Individual Seller", website: "", email: "sarah.klein@examplemail.example.com", phone: "", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Consumer", sourcePlatform: "google", sourceUrl: "https://www.google.com/", notes: "DEMO: individual reseller, not a company buyer", status: "pending_classification" },
+  { companyName: "Personal Gift Buyer", contactName: "Mike Dawson", jobTitle: "", website: "", email: "mike.dawson@examplemail.example.com", phone: "", country: "United States", state: "Texas", city: "Houston", productInterest: "Singing Bowls", buyerCategory: "Consumer", sourcePlatform: "manual", sourceUrl: "", notes: "DEMO: one-time personal purchase interest", status: "pending_classification" },
+  { companyName: "Prairie View Sourcing LLC", contactName: "Olivia Grant", jobTitle: "Sourcing Consultant", website: "https://prairieview-sourcing.example.com", email: "olivia@prairieview-sourcing.example.com", phone: "+1-713-555-0113", country: "United States", state: "California", city: "Los Angeles", productInterest: "Home Decor", buyerCategory: "Sourcing Company", sourcePlatform: "linkedin", sourceUrl: "https://www.linkedin.com/", notes: "DEMO: sources for US retail chains", status: "pending_classification" },
+  { companyName: "Space City Furnishings", contactName: "Carlos Mendez", jobTitle: "Purchasing Manager", website: "https://spacecity-furnishings.example.com", email: "cmendez@spacecity-furnishings.example.com", phone: "+1-281-555-0114", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Importer", sourcePlatform: "importyeti", sourceUrl: "https://www.importyeti.com/", notes: "DEMO: container imports from India/Vietnam", status: "pending_classification" },
+  { companyName: "Temple & Home Decor Co", contactName: "Rajesh Sharma", jobTitle: "Director", website: "https://templehome-decor.example.com", email: "rajesh@templehome-decor.example.com", phone: "+1-713-555-0115", country: "United States", state: "Texas", city: "Houston", productInterest: "Home Decor", buyerCategory: "Distributor", sourcePlatform: "trade_show", sourceUrl: "https://www.example-show.example.com/", notes: "DEMO: distributes to ethnic retail stores", status: "pending_classification" },
+  { companyName: "Willow Bend Boutique", contactName: "Emily Foster", jobTitle: "Buyer", website: "https://willowbend-boutique.example.com", email: "emily@willowbend-boutique.example.com", phone: "+1-512-555-0116", country: "United States", state: "Washington", city: "Seattle", productInterest: "Singing Bowls", buyerCategory: "Retailer", sourcePlatform: "google", sourceUrl: "https://www.google.com/", notes: "DEMO: boutique, small repeating orders", status: "pending_classification" },
+  { companyName: "Northgate Imports Corp", contactName: "Steven Blake", jobTitle: "VP Merchandising", website: "https://northgate-imports.example.com", email: "sblake@northgate-imports.example.com", phone: "+1-713-555-0117", country: "United States", state: "New York", city: "New York", productInterest: "Home Decor", buyerCategory: "Importer", sourcePlatform: "indiamart", sourceUrl: "https://www.indiamart.com/", notes: "DEMO: searches Indian suppliers on IndiaMART", status: "pending_classification" },
+  { companyName: "Quiet Mind Wellness Store", contactName: "Grace Kim", jobTitle: "Owner", website: "https://quietmind-wellness.example.com", email: "grace@quietmind-wellness.example.com", phone: "+1-713-555-0118", country: "United States", state: "Florida", city: "Miami", productInterest: "Singing Bowls", buyerCategory: "Retailer", sourcePlatform: "manual", sourceUrl: "", notes: "DEMO: yoga/wellness store, sound-healing range", status: "pending_classification" },
 ];
 
-export const SAMPLE_IMPORT_CSV = `Company,Contact Name,Title,Website,Email,Phone,Country,State,City,Product,Source,Notes
-Lone Star Home Decor Imports,Marcus Webb,Head Buyer,https://www.lonestarhomedecor.example,marcus.webb@lonestarhomedecor.example,+1 713 555 0101,United States,Texas,Houston,Home Decor,google_search,Exact duplicate (email) of a demo record
-Magnolia Home Market,Sophie Laurent,Buyer,https://www.magnoliahomemarket.example,sophie.l@magnoliahomemarket.example,,United States,Texas,Houston,Home Decor,google_search,Same domain different email
-Gulf Coast Interiors and Decor LLC,Elena Ortiz,Owner,,elena.o@gulfcoastinteriors2.example,,United States,Texas,Houston,Home Decor,trade_show,Same company name and city
-Brazos Home Imports,Carl Nguyen,Purchasing Director,https://www.brazoshomeimports.example,carl@brazoshomeimports.example,+1 979 555 0140,United States,Texas,College Station,Home Decor,trade_show,New importer
-Heights Decor Wholesale,Maya Singh,Buyer,https://www.heightsdecorwholesale.example,maya@heightsdecorwholesale.example,,United States,Texas,Houston,Home Decor,linkedin,New wholesaler
-Broken Email Traders,Ana Lee,Buyer,,ana.lee-at-broken.example,,United States,Texas,Houston,Home Decor,manual,Bad email syntax -> rejected
-,Nobody Known,Buyer,,nobody@missing-company.example,,United States,Texas,Houston,Home Decor,manual,Missing company name -> rejected
-`;
+export const DEMO_FLAG = "demo";
+
+// ——— Testable load/reset used by /api/demo ———
+import { eq, and, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { leads } from "@/db/schema";
+
+export async function loadDemoData(
+  workspaceId: string,
+): Promise<{ created: number; skipped: number; alreadyLoaded: boolean }> {
+  const [existing] = await db
+    .select({ c: sql<number>`count(*)::int` })
+    .from(leads)
+    .where(and(eq(leads.workspaceId, workspaceId), eq(leads.isDemo, true)));
+  if (existing && existing.c > 0) {
+    return { created: 0, skipped: 0, alreadyLoaded: true };
+  }
+  let created = 0;
+  let skipped = 0;
+  for (const d of DEMO_LEADS) {
+    const [dupe] = await db
+      .select({ id: leads.id })
+      .from(leads)
+      .where(sql`${leads.workspaceId} = ${workspaceId} AND ${leads.email} = ${d.email}`)
+      .limit(1);
+    if (dupe) {
+      skipped++;
+      continue;
+    }
+    await db.insert(leads).values({
+      workspaceId,
+      ...d,
+      status: "pending_classification",
+      isDemo: true,
+      origin: "demo",
+      sourcePlatform: d.sourcePlatform || "demo",
+    });
+    created++;
+  }
+  return { created, skipped, alreadyLoaded: false };
+}
+
+export async function resetDemoData(workspaceId: string): Promise<{ deleted: number }> {
+  const deleted = await db
+    .delete(leads)
+    .where(and(eq(leads.workspaceId, workspaceId), eq(leads.isDemo, true)))
+    .returning({ id: leads.id });
+  return { deleted: deleted.length };
+}
