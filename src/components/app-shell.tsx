@@ -4,23 +4,18 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { clsx } from "clsx";
 import {
-  LayoutDashboard, Search, Database, MailCheck, BrainCircuit, Package,
-  Send, Megaphone, BarChart3, Plug, Settings, Bell, Sun, Moon, LogOut, Menu, X, Globe,
+  LayoutDashboard, Users, Package, Send, BarChart3, Settings,
+  Bell, Sun, Moon, LogOut, Menu, Globe,
 } from "lucide-react";
 import { api, useApi, timeAgo, setToken } from "@/lib/client";
 import { Button, Badge, ToastHost } from "@/components/ui";
 
 const NAV = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
-  { href: "/discover", label: "Discover Buyers", icon: Search },
-  { href: "/leads", label: "Lead Database", icon: Database },
-  { href: "/verification", label: "Email Verification", icon: MailCheck },
-  { href: "/classification", label: "AI Classification", icon: BrainCircuit },
-  { href: "/products", label: "Products & Catalogues", icon: Package },
-  { href: "/outreach", label: "Outreach Studio", icon: Send },
-  { href: "/campaigns", label: "Campaigns", icon: Megaphone },
-  { href: "/reports", label: "Reports & Analytics", icon: BarChart3 },
-  { href: "/integrations", label: "Integrations", icon: Plug },
+  { href: "/buyers", label: "Buyers", icon: Users },
+  { href: "/products", label: "Products", icon: Package },
+  { href: "/outreach", label: "Outreach", icon: Send },
+  { href: "/reports", label: "Reports", icon: BarChart3 },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -57,7 +52,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    if (search.trim()) router.push(`/leads?q=${encodeURIComponent(search.trim())}`);
+    if (search.trim()) router.push(`/buyers?q=${encodeURIComponent(search.trim())}`);
   };
 
   const sidebar = (
@@ -130,7 +125,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search leads…"
+              placeholder="Search buyers…"
               className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-1.5 text-sm outline-none placeholder:text-[var(--color-muted)]/70 focus:border-[var(--color-accent)]"
             />
           </form>

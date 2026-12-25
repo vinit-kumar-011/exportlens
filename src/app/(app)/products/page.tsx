@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Upload, FileText, Trash2, ImageIcon, Eye } from "lucide-react";
 import { api, fetchFileBlob, useApi, toast, fmtDate } from "@/lib/client";
-import { Card, CardHeader, Button, TextField, TextArea, Modal, EmptyState, PageHeader, Notice, Skeleton, Badge } from "@/components/ui";
+import { Card, CardHeader, Button, TextField, TextArea, Modal, EmptyState, PageHeader, Notice, Skeleton, Badge, AdvancedSection } from "@/components/ui";
 
 type FileRow = { id: string; filename: string; mimeType: string; size: number; kind: string; createdAt: string };
 type Product = {
@@ -38,8 +38,8 @@ export default function ProductsPage() {
   return (
     <div>
       <PageHeader
-        title="Products & Catalogues"
-        subtitle="Maintain export products with catalogue PDFs and images — associate them with leads and campaigns."
+        title="Products"
+        subtitle="Your export products and their catalogue files — attach them to buyers and campaigns."
         action={<Button variant="primary" onClick={() => setCreateOpen(true)}><Plus className="size-4" /> Add product</Button>}
       />
 
@@ -107,7 +107,7 @@ export default function ProductsPage() {
             </div>
             <div className="border-t border-[var(--color-border)] p-3">
               <Button className="w-full" onClick={() => setUploadFor(p)}>
-                <Upload className="size-4" /> Upload catalogue PDF / image
+                <Upload className="size-4" /> Upload catalogue
               </Button>
             </div>
           </Card>
@@ -144,15 +144,21 @@ function CreateProductModal({ open, onClose, onDone }: { open: boolean; onClose:
 
   return (
     <Modal open={open} onClose={onClose} title="Add product">
-      <div className="grid grid-cols-2 gap-3">
-        <TextField label="Product name *" value={f.name} onChange={set("name")} className="col-span-2" placeholder="e.g. Handcrafted Wooden Wall Decor" />
-        <TextField label="Category" value={f.category} onChange={set("category")} placeholder="Home Decor" />
-        <TextField label="HS code" value={f.hsCode} onChange={set("hsCode")} placeholder="4420.10" />
-        <TextField label="Export price" value={f.exportPrice} onChange={set("exportPrice")} placeholder="USD 12.50 / pc" />
-        <TextField label="MOQ" value={f.moq} onChange={set("moq")} placeholder="500 pcs" />
-        <TextField label="Website URL" value={f.websiteUrl} onChange={set("websiteUrl")} className="col-span-2" />
-        <TextArea label="Description" rows={3} className="col-span-2" value={f.description} onChange={set("description")} />
-        <TextArea label="Specifications" rows={3} className="col-span-2" value={f.specifications} onChange={set("specifications")} />
+      <div className="space-y-3">
+        <TextField label="Product name *" value={f.name} onChange={set("name")} placeholder="e.g. Handcrafted Wooden Wall Decor" />
+        <div className="grid grid-cols-2 gap-3">
+          <TextField label="Category" value={f.category} onChange={set("category")} placeholder="Home Decor" />
+          <TextField label="Export price" value={f.exportPrice} onChange={set("exportPrice")} placeholder="USD 12.50 / pc" />
+        </div>
+        <TextArea label="Description" rows={3} value={f.description} onChange={set("description")} />
+        <AdvancedSection summary="More details (optional)">
+          <div className="grid grid-cols-2 gap-3">
+            <TextField label="HS code" value={f.hsCode} onChange={set("hsCode")} placeholder="4420.10" />
+            <TextField label="MOQ" value={f.moq} onChange={set("moq")} placeholder="500 pcs" />
+            <TextField label="Website URL" value={f.websiteUrl} onChange={set("websiteUrl")} className="col-span-2" />
+          </div>
+          <TextArea label="Specifications" rows={3} className="mt-3" value={f.specifications} onChange={set("specifications")} />
+        </AdvancedSection>
       </div>
       {err && <div className="mt-3"><Notice tone="bad">{err}</Notice></div>}
       <div className="mt-4 flex justify-end gap-2">

@@ -44,17 +44,12 @@ each capability as `not_configured`, `not_tested` (credentials present, never te
 | Module | Route | Notes |
 |---|---|---|
 | Auth & workspace | `/login`, `/register`, `/api/auth/*` | sessions, logout, settings |
-| Overview dashboard | `/dashboard` | 12 KPIs + trend/pipeline/classification/outreach panels — all from DB |
-| Buyer discovery | `/discover` | provider adapters (Google CSE configured; LinkedIn/ImportYeti/Alibaba/IndiaMART/trade-shows return honest `requires_configuration`), manual research links, search history |
-| Lead database | `/leads`, `/leads/[id]` | filters, sort, pagination, bulk ops, CSV/JSON/paste import with mapping+preview, duplicate merge, CSV export |
-| Email verification | `/verification` | syntax → DNS/MX → optional provider; statuses `valid/invalid/risky/disposable/unknown/pending` with `mailbox` vs `domain_level_only` vs `syntax_only` levels |
-| AI classification | `/classification` | Gemini structured JSON, retries, batch, history, human override; rules fallback clearly labelled (`source=rules_fallback`), low confidence → manual review |
-| Products & catalogues | `/products` | CRUD, PDF/image upload (storage dir), preview, associate with leads/campaigns |
-| Outreach studio | `/outreach` | composer, templates + `{{variables}}`, drafts, send safeguards, provider adapter (draft-only without credentials) |
-| Campaigns | `/campaigns` | controlled batches: generate drafts → resume → **send drafts** (server-side daily quota, pacing, per-recipient eligibility; partial failures reported) → pause/complete |
-| Reports | `/reports` | date/country/source filters, CSV export, printable, metric definitions |
-| Integrations | `/settings` → `/api/integrations` | server-side env status, never exposes secrets |
-| Settings | `/settings` | account, workspace sender identity, demo load/reset, suppression list |
+| Overview | `/dashboard` | next-action strip (what needs attention first), 4 headline KPIs, compact buyer pipeline, recent activity/buyers — no decorative charts |
+| Buyers workspace | `/buyers`, `/buyers/discover`, `/buyers/verification`, `/buyers/classification`, `/buyers/[id]` | one DISCOVER → REVIEW → VERIFY → CLASSIFY → APPROVE workflow: discovery adapters (Google CSE configured; LinkedIn/ImportYeti/Alibaba/IndiaMART/trade-shows return honest `requires_configuration`), manual research links, search history; buyer database with filters, sort, pagination, bulk ops, CSV/JSON/paste import with mapping+preview, duplicate merge, CSV export; email verification (syntax → DNS/MX → optional provider; `valid/invalid/risky/disposable/unknown/pending` × `mailbox`/`domain_level_only`/`syntax_only` levels); AI classification (Gemini structured JSON, retries, batch, history, human override; rules fallback clearly labelled, low confidence → manual review); buyer profile with essentials first and verification/classification/outreach/activity tabs. Old `/leads`, `/discover`, `/verification`, `/classification` URLs 307-redirect here |
+| Products | `/products` | CRUD, PDF/image upload (storage dir), preview, associate with buyers/campaigns |
+| Outreach workspace | `/outreach` (tabs: Compose, Drafts, Sending history, Campaigns, Templates) | composer with eligibility explanations + templates + `{{variables}}`, drafts, send safeguards, provider adapter (draft-only without credentials); campaigns: controlled batches — generate drafts → resume → **send drafts** (server-side daily quota, pacing, per-recipient eligibility; partial failures reported) → pause/complete. Old `/campaigns` URL 307-redirects to `/outreach?tab=campaigns` |
+| Reports | `/reports` | 4 headline metrics, collapsible filters, detailed breakdowns, CSV export, printable, metric definitions |
+| Settings | `/settings` (tabs: Account & workspace, Integrations) | account, workspace sender identity, demo load/reset, suppression list; provider env status via `/api/integrations` (never exposes secrets). Old `/integrations` URL 307-redirects to `/settings?tab=integrations` |
 | Unsubscribe | `/unsubscribe/[token]` | public, token-authenticated, no login |
 
 ## Demo mode

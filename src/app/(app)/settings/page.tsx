@@ -1,8 +1,10 @@
 "use client";
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Save, Trash2 } from "lucide-react";
 import { api, useApi, toast, fmtDate } from "@/lib/client";
-import { Card, CardHeader, Button, TextField, Notice, PageHeader, Badge, Skeleton } from "@/components/ui";
+import { Card, CardHeader, Button, TextField, Notice, PageHeader, Badge, Skeleton, SegmentTabs } from "@/components/ui";
+import IntegrationsView from "./integrations-view";
 
 type Account = {
   user: { name: string; email: string; createdAt: string };
@@ -10,6 +12,10 @@ type Account = {
 };
 
 export default function SettingsPage() {
+  const searchParams = useSearchParams();
+  const [tab, setTab] = useState<"account" | "integrations">(
+    searchParams.get("tab") === "integrations" ? "integrations" : "account",
+  );
   const { data, loading, reload } = useApi<Account>("/api/account");
   const suppression = useApi<{ items: { id: string; email: string; reason: string; createdAt: string }[] }>("/api/suppression");
   const [f, setF] = useState({ name: "", workspaceName: "", senderName: "", senderEmail: "", currentPassword: "", newPassword: "" });
@@ -87,7 +93,19 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <PageHeader title="Settings" subtitle="Account, workspace and demo data controls." />
+      <PageHeader title="Settings" subtitle="Account, workspace, integrations and safety controls." />
+
+      <SegmentTabs
+        value={tab}
+        onChange={setTab}
+        items={[
+          { value: "account", label: "Account & workspace" },
+          { value: "integrations", label: "Integrations" },
+        ]}
+      />
+
+      {tab === "account" ? (
+      <div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -168,6 +186,10 @@ export default function SettingsPage() {
           </div>
         </Card>
       </div>
+      </div>
+      ) : (
+        <IntegrationsView embedded />
+      )}
     </div>
   );
 }

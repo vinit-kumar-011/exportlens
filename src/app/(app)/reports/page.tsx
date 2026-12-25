@@ -5,7 +5,7 @@ import {
 } from "recharts";
 import { Download, Printer } from "lucide-react";
 import { api, useApi, toast, download } from "@/lib/client";
-import { Card, CardHeader, Button, SelectField, TextField, PageHeader, Notice, Skeleton, EmptyState } from "@/components/ui";
+import { Card, CardHeader, Button, SelectField, TextField, PageHeader, Notice, Skeleton, EmptyState, AdvancedSection } from "@/components/ui";
 
 type Report = {
   totals: { leads: number; uniqueCompanies: number; withEmail: number; qualified: number; interested: number };
@@ -71,7 +71,7 @@ export default function ReportsPage() {
   return (
     <div className={typeof window !== "undefined" && window.location.search.includes("print") ? "" : ""}>
       <PageHeader
-        title="Reports & Analytics"
+        title="Reports"
         subtitle="Every metric is computed from persisted records with an explicit definition — drafts are never counted as sends."
         action={
           <div className="flex gap-2 print:hidden">
@@ -83,6 +83,7 @@ export default function ReportsPage() {
 
       {/* Filters */}
       <Card className="mb-4 p-3 print:hidden">
+        <AdvancedSection summary="Filter this report">
         <div className="flex flex-wrap items-end gap-3">
           <TextField label="From" type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} className="w-40" />
           <TextField label="To" type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} className="w-40" />
@@ -93,6 +94,7 @@ export default function ReportsPage() {
           <TextField label="Country" value={filters.country} onChange={(e) => setFilters({ ...filters, country: e.target.value })} placeholder="United States" className="w-44" />
           <Button variant="primary" onClick={apply}>Apply filters</Button>
         </div>
+        </AdvancedSection>
       </Card>
 
       {loading && <div className="space-y-4"><Skeleton className="h-28" /><Skeleton className="h-72" /><Skeleton className="h-72" /></div>}
@@ -104,11 +106,9 @@ export default function ReportsPage() {
       {!loading && data && data.totals.leads > 0 && (
         <>
           {/* Headline metrics */}
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6 print:grid-cols-6">
-            <Metric label="Total leads" value={data.totals.leads} />
-            <Metric label="Unique companies" value={data.totals.uniqueCompanies} />
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 print:grid-cols-4">
+            <Metric label="Total buyers" value={data.totals.leads} />
             <Metric label="Qualified buyers" value={data.totals.qualified} tone="good" />
-            <Metric label="Interested / replied" value={data.totals.interested} tone="good" />
             <Metric label="Emails sent" value={data.outreach.sent} />
             <Metric label="Response rate" value={`${data.outreach.responseRate}%`} tone="good" />
           </div>

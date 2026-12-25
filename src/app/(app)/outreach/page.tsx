@@ -1,11 +1,13 @@
 "use client";
 import { useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Send, Save, Eye, Plus, Trash2 } from "lucide-react";
 import { api, useApi, toast, fmtDateTime } from "@/lib/client";
 import {
   Card, CardHeader, Button, TextField, TextArea, SelectField, Modal, EmptyState,
-  PageHeader, Notice, Badge,
+  PageHeader, Notice, Badge, SegmentTabs,
 } from "@/components/ui";
+import CampaignsView from "./campaigns-view";
 
 type Template = { id: string; name: string; subject: string; body: string; isDefault: boolean | null };
 type Lead = { id: string; companyName: string | null; contactName: string | null; email: string | null; status: string };
@@ -24,7 +26,11 @@ function render(text: string, vars: Record<string, string | null | undefined>): 
 }
 
 export default function OutreachPage() {
-  const [tab, setTab] = useState<"compose" | "drafts" | "history">("compose");
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab");
+  const [tab, setTab] = useState<"compose" | "drafts" | "history" | "campaigns" | "templates">(
+    initialTab === "campaigns" || initialTab === "templates" || initialTab === "drafts" || initialTab === "history" ? initialTab : "compose",
+  );
 
   const templates = useApi<{ items: Template[] }>("/api/templates");
   const leads = useApi<{ items: Lead[]; total: number }>("/api/leads?pageSize=100&status=qualified");
@@ -119,15 +125,21 @@ export default function OutreachPage() {
   return (
     <div>
       <PageHeader
-        title="Outreach Studio"
-        subtitle="Compose personalised emails for qualified buyers. Nothing is ever sent without your approval."
+        title="Outreach"
+        subtitle="Write, review and send personalised emails to qualified buyers. Nothing is sent without your approval — send safeguards always apply."
       />
 
-      <div className="mb-4 flex gap-2">
-        {([["compose", "Compose"], ["drafts", `Drafts (${drafts.data?.items.length ?? "…"})`], ["history", "Sending history"]] as const).map(([t, label]) => (
-          <Button key={t} variant={tab === t ? "primary" : "secondary"} onClick={() => setTab(t)}>{label}</Button>
-        ))}
-      </div>
+      <SegmentTabs
+        value={tab}
+        onChange={setTab}
+        items={[
+          { value: "compose", label: "Compose" },
+          { value: "drafts", label: "Drafts", count: drafts.data?.items.length },
+          { value: "history", label: "Sending history" },
+          { value: "campaigns", label: "Campaigns" },
+          { value: "templates", label: "Templates", count: templates.data?.items.length },
+        ]}
+      />
 
       {tab === "compose" && (
         <div className="grid gap-4 lg:grid-cols-5">
@@ -151,6 +163,13 @@ export default function OutreachPage() {
                   {!qualified.length && allLeads.data?.items.map((l) => <option key={l.id} value={l.id}>{l.companyName || l.email}</option>)}
                 </SelectField>
               </div>
+              {lead && lead.status !== "qualified" && (
+                <Notice tone="info">
+                  This buyer is <b>{lead.status.replace(/_/g, " ")}</b>, not yet approved — you can save a draft, but sending stays
+                  blocked until they are qualified (approve them under Buyers → Classify). Every send is also checked against
+                  suppression, cooldown and quota safeguards.
+                </Notice>
+              )}
               <SelectField label="Attach product catalogue (optional)" value={productId} onChange={(e) => setProductId(e.target.value)}>
                 <option value="">None</option>
                 {(products.data?.items || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -219,7 +238,7 @@ export default function OutreachPage() {
                 {(drafts.data?.items || []).map(({ message: m }) => (
                   <tr key={m.id} className="border-b border-[var(--color-border)]/60 last:border-0">
                     <td className="px-4 py-2.5">
-                      <a href={`/leads/${m.lead?.id}`} className="font-medium hover:text-[var(--color-accent)]">{m.lead?.companyName || "—"}</a>
+                      <a href={`/buyers/${m.lead?.id}`} className="font-medium hover:text-[var(--color-accent)]">{m.lead?.companyName || "—"}</a>
                       <p className="text-xs text-[var(--color-muted)]">{m.lead?.email}</p>
                     </td>
                     <td className="px-4 py-2.5">{m.subject}</td>
@@ -320,6 +339,41 @@ export default function OutreachPage() {
           </div>
         </Card>
       )}
+
+      {tab === "templates" && (
+        <Card>
+          <CardHeader
+            title="Email templates"
+            subtitle="Reusable messages — apply one in the composer"
+            action={<Button size="sm" variant="primary" onClick={() => setNewTemplateOpen(true)}><Plus className="size-3.5" /> New template</Button>}
+          />
+          <div>
+            {(templates.data?.items || []).map((t) => (
+              <div key={t.id} className="flex items-center justify-between gap-3 border-b border-[var(--color-border)]/60 px-4 py-3 last:border-0">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">
+                    {t.name}
+                    {t.isDefault && <span className="ml-2 text-[11px] font-normal text-[var(--color-muted)]">(default)</span>}
+                  </p>
+                  <p className="truncate text-xs text-[var(--color-muted)]">{t.subject}</p>
+                </div>
+                <Button size="sm" className="shrink-0" onClick={() => { applyTemplate(t.id); setTab("compose"); }}>
+                  Use in composer
+                </Button>
+              </div>
+            ))}
+            {templates.data && !templates.data.items.length && (
+              <EmptyState
+                title="No templates yet"
+                text="Create a reusable message once, then personalise it per buyer in the composer."
+                action={<Button variant="primary" onClick={() => setNewTemplateOpen(true)}>New template</Button>}
+              />
+            )}
+          </div>
+        </Card>
+      )}
+
+      {tab === "campaigns" && <CampaignsView embedded />}
 
       {/* recipient preview modal */}
       <Modal open={previewOpen} onClose={() => setPreviewOpen(false)} title="Recipient preview" width="max-w-xl">

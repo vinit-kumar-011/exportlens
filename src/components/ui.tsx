@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { clsx } from "clsx";
-import { X, Inbox, CheckCircle2, AlertTriangle } from "lucide-react";
+import { X, Inbox, CheckCircle2, AlertTriangle, ChevronRight, ChevronDown } from "lucide-react";
 import type { ReactNode, InputHTMLAttributes, TextareaHTMLAttributes, SelectHTMLAttributes, ButtonHTMLAttributes } from "react";
 import { useToasts } from "@/lib/client";
 
@@ -251,6 +251,104 @@ export function KpiCard({ label, value, sub, tone }: { label: string; value: Rea
       </p>
       {sub && <p className="mt-0.5 text-[11px] text-[var(--color-muted)]">{sub}</p>}
     </Card>
+  );
+}
+
+/* ---------- Workspace tabs, workflow stepper, progressive disclosure ---------- */
+export function SegmentTabs<T extends string>({ items, value, onChange }: {
+  items: { value: T; label: ReactNode; count?: number }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="mb-4 inline-flex max-w-full flex-wrap gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1" role="tablist">
+      {items.map((it) => (
+        <button
+          key={it.value}
+          role="tab"
+          aria-selected={value === it.value}
+          onClick={() => onChange(it.value)}
+          className={clsx(
+            "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition",
+            value === it.value
+              ? "bg-[var(--color-accent)] text-white dark:text-[#04201d]"
+              : "text-[var(--color-muted)] hover:text-[var(--color-ink)]",
+          )}
+        >
+          {it.label}
+          {typeof it.count === "number" && (
+            <span className={clsx(
+              "rounded-full px-1.5 py-px text-[10px] font-semibold",
+              value === it.value ? "bg-white/25" : "bg-[var(--color-surface)] text-[var(--color-muted)]",
+            )}>
+              {it.count}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function WorkflowStepper({ steps, activeIndex }: {
+  steps: { label: string; href: string; count?: number }[];
+  activeIndex: number;
+}) {
+  return (
+    <nav
+      aria-label="Buyer workflow"
+      className="mb-4 overflow-x-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2"
+      style={{ boxShadow: "var(--shadow-card)" }}
+    >
+      <ol className="flex min-w-max items-center">
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex items-center">
+            {i > 0 && <ChevronRight className="mx-1 size-3.5 shrink-0 text-[var(--color-muted)]/60" />}
+            <Link
+              href={s.href}
+              aria-current={i === activeIndex ? "step" : undefined}
+              className={clsx(
+                "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm transition",
+                i === activeIndex
+                  ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-accent-strong)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-ink)]",
+              )}
+            >
+              <span className={clsx(
+                "grid size-5 place-items-center rounded-full text-[10px] font-bold",
+                i === activeIndex
+                  ? "bg-[var(--color-accent)] text-white dark:text-[#04201d]"
+                  : "bg-[var(--color-surface-2)] text-[var(--color-muted)]",
+              )}>
+                {i + 1}
+              </span>
+              {s.label}
+              {typeof s.count === "number" && (
+                <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-px text-[10px] font-semibold text-[var(--color-muted)]">
+                  {s.count}
+                </span>
+              )}
+            </Link>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+export function AdvancedSection({ summary = "More options", className, children }: {
+  summary?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className={clsx("group", className)}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-[var(--color-muted)] transition hover:text-[var(--color-ink)] [&::-webkit-details-marker]:hidden">
+        <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+        {summary}
+      </summary>
+      <div className="mt-3">{children}</div>
+    </details>
   );
 }
 
