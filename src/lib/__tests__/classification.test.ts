@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseClassificationResponse, classifyWithRules } from "@/lib/classification";
+import { parseClassificationResponse, classifyWithRules, leadStatusForEffectiveType } from "@/lib/classification";
 
 const valid = {
   buyer_type: "B2B",
@@ -85,5 +85,17 @@ describe("rules-based fallback (clearly labelled, conservative)", () => {
     });
     expect(out.buyer_type).toBe("INDIVIDUAL");
     expect(out.confidence).toBeGreaterThan(0.5);
+  });
+});
+
+describe("review status transitions (regression)", () => {
+  it("potential/uncertain leads go to needs_review — never auto-disqualified", () => {
+    expect(leadStatusForEffectiveType("POTENTIAL_BUSINESS")).toBe("needs_review");
+    expect(leadStatusForEffectiveType("UNCERTAIN")).toBe("needs_review");
+  });
+
+  it("only B2B qualifies and only INDIVIDUAL disqualifies", () => {
+    expect(leadStatusForEffectiveType("B2B")).toBe("qualified");
+    expect(leadStatusForEffectiveType("INDIVIDUAL")).toBe("disqualified");
   });
 });

@@ -123,7 +123,7 @@ export const leads = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("leads_workspace_idx").on(t.workspaceId),
+    index("leads_workspace_idx").on(t.workspaceId, t.createdAt),
     index("leads_status_idx").on(t.status),
     index("leads_email_idx").on(t.workspaceId, t.email),
   ],
@@ -189,7 +189,11 @@ export const emailVerifications = pgTable(
     verifiedAt: timestamp("verified_at", { withTimezone: true }).defaultNow().notNull(),
     createdAt: ts(),
   },
-  (t) => [index("email_verifications_workspace_idx").on(t.workspaceId)],
+  (t) => [
+    index("email_verifications_workspace_idx").on(t.workspaceId),
+    // Latest-verification-per-lead lookups (send eligibility) scan by lead + time.
+    index("email_verifications_lead_time_idx").on(t.leadId, t.verifiedAt),
+  ],
 );
 
 // ---------- AI classification ----------
@@ -226,7 +230,8 @@ export const aiClassifications = pgTable(
     createdAt: ts(),
   },
   (t) => [
-    index("ai_classifications_lead_idx").on(t.leadId),
+    // Composite covers lead-only lookups (prefix) and latest-per-lead ordering.
+    index("ai_classifications_lead_idx").on(t.leadId, t.createdAt),
     index("ai_classifications_workspace_idx").on(t.workspaceId),
   ],
 );
@@ -303,6 +308,9 @@ export const outreachMessages = pgTable(
   (t) => [
     index("outreach_messages_workspace_idx").on(t.workspaceId),
     index("outreach_messages_campaign_idx").on(t.campaignId),
+    // Daily-quota counts and 30-day cooldown scans filter by campaign/workspace + sentAt.
+    index("outreach_messages_campaign_sent_idx").on(t.campaignId, t.sentAt),
+    index("outreach_messages_workspace_sent_idx").on(t.workspaceId, t.sentAt),
     index("outreach_messages_lead_idx").on(t.leadId),
     // Duplicate-send prevention: at most one message per lead per campaign
     uniqueIndex("outreach_messages_unique_send").on(t.campaignId, t.leadId),

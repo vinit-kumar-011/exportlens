@@ -1,16 +1,34 @@
 "use client";
 import { Plug, ExternalLink } from "lucide-react";
-import { useApi } from "@/lib/client";
-import { Card, CardHeader, Badge, PageHeader, Notice, EmptyState, Skeleton } from "@/components/ui";
+import { useApi, api, toast } from "@/lib/client";
+import { useState } from "react";
+import { Card, CardHeader, Badge, PageHeader, Notice, EmptyState, Skeleton, Button } from "@/components/ui";
 
 type Item = {
   kind: string; provider: string; label: string; env: string[];
-  configured: boolean; status: string; note: string;
+  configured: boolean; testable?: boolean; status: string; note: string;
   lastSuccessAt: string | null; lastError: string | null;
 };
 
 export default function IntegrationsPage() {
-  const { data, loading, error } = useApi<{ items: Item[] }>("/api/integrations");
+  const { data, loading, error, reload } = useApi<{ items: Item[] }>("/api/integrations");
+  const [testing, setTesting] = useState("");
+
+  const testConnection = async (item: Item) => {
+    const key = `${item.kind}:${item.provider}`;
+    setTesting(key);
+    try {
+      const res = await api<{ ok: boolean; error: string | null }>("/api/integrations", {
+        body: { kind: item.kind, provider: item.provider },
+      });
+      toast(res.ok ? "ok" : "bad", res.ok ? `${item.label}: connection succeeded` : `${item.label}: ${res.error || "connection failed"}`);
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setTesting("");
+    }
+  };
 
   const grouped = (data?.items || []).reduce<Record<string, Item[]>>((acc, i) => {
     (acc[i.kind] = acc[i.kind] || []).push(i);
@@ -26,8 +44,9 @@ export default function IntegrationsPage() {
 
       <div className="mb-4">
         <Notice tone="info">
-          Configure credentials in <code>.env</code> (see <code>.env.example</code>) and restart the server. Each
-          provider below shows Connected / Not connected with its exact requirement — nothing is ever faked.
+          Configure credentials in <code>.env</code> (see <code>.env.example</code>) and restart the server. A provider
+          only shows “connected” after a successful live connection test — credentials that are merely present show
+          as “not tested”. Nothing is ever faked.
         </Notice>
       </div>
 
@@ -59,6 +78,11 @@ export default function IntegrationsPage() {
                   )}
                   {item.lastSuccessAt && <p className="text-[11px] text-[var(--color-accent)]">Last success: {new Date(item.lastSuccessAt).toLocaleString()}</p>}
                   {item.lastError && <p className="text-[11px] text-[var(--color-danger)]">Last error: {item.lastError}</p>}
+                  {item.configured && item.testable !== false && (
+                    <Button size="sm" onClick={() => testConnection(item)} loading={testing === `${item.kind}:${item.provider}`}>
+                      Test connection
+                    </Button>
+                  )}
                   {!item.configured && (
                     <a
                       href="https://aistudio.google.com/app/apikey"

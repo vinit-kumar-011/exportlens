@@ -1,4 +1,4 @@
-import type { ClassificationType } from "@/db/schema";
+import type { ClassificationType, LeadStatus } from "@/db/schema";
 
 export type ClassificationResult = {
   buyer_type: ClassificationType;
@@ -127,5 +127,18 @@ function safeJson(s: string): unknown {
     return m ? JSON.parse(m[0]) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Effective buyer type → lead status. POTENTIAL_BUSINESS and UNCERTAIN map to
+ * needs_review — a lead is only disqualified when classified INDIVIDUAL.
+ */
+export function leadStatusForEffectiveType(type: ClassificationType): LeadStatus {
+  switch (type) {
+    case "B2B": return "qualified";
+    case "INDIVIDUAL": return "disqualified";
+    case "POTENTIAL_BUSINESS":
+    case "UNCERTAIN": return "needs_review";
   }
 }

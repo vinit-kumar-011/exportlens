@@ -153,6 +153,8 @@ const STATUS_STYLE: Record<string, string> = {
   risky: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
   disposable: "bg-purple-500/10 text-purple-700 dark:text-purple-300",
   unknown: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  not_tested: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  error: "bg-red-500/10 text-red-700 dark:text-red-300",
   pending: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
   B2B: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   INDIVIDUAL: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
