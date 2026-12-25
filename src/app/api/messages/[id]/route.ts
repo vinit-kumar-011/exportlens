@@ -1,11 +1,12 @@
 import { eq, and, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { outreachMessages, leads, outreachCampaigns, suppressionContacts, LEAD_STATUSES } from "@/db/schema";
+import { outreachMessages, leads, outreachCampaigns } from "@/db/schema";
 import { ApiError, parseBody, route } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
-import { sendEmail, emailProviderConfigured } from "@/lib/outreach";
-import { canSendTo } from "@/lib/safeguards";
+import {
+  claimMessageForSend, evaluateSendEligibility, executeProviderSend, type SendBlocker,
+} from "@/lib/send-service";
 import { rateLimit } from "@/lib/rate-limit";
 
 async function loadMessage(id: string, workspaceId: string) {
@@ -23,13 +24,33 @@ const updateSchema = z.object({
   action: z.enum(["update", "send", "mark_sent", "log_reply", "delete"]),
   subject: z.string().trim().min(1).max(500).optional(),
   body: z.string().trim().min(1).max(50_000).optional(),
+  /**
+   * Explicit, audited override for "mark as sent" ONLY (recording mail the
+   * user sent manually outside ExportLens). It can never bypass suppression,
+   * a missing/invalid address, or an already-sent/in-flight message.
+   * Provider sends have no override at all.
+   */
+  override: z.boolean().optional(),
+  overrideReason: z.string().trim().max(500).optional(),
 });
+
+function blockerError(blockers: SendBlocker[]): ApiError {
+  const codes = blockers.map((b) => b.code);
+  const message = `Cannot send: ${blockers.map((b) => b.message).join(" ")}`;
+  if (codes.includes("no_provider")) return new ApiError(403, message, "no_provider", { blockers });
+  if (codes.includes("suppressed")) return new ApiError(409, message, "suppressed", { blockers });
+  if (codes.includes("quota_exceeded")) return new ApiError(429, message, "quota_exceeded", { blockers });
+  if (codes.includes("already_sent") || codes.includes("send_in_progress") || codes.includes("already_claimed")) {
+    return new ApiError(409, message, "already_sent", { blockers });
+  }
+  return new ApiError(409, message, "send_blocked", { blockers });
+}
 
 const actionHandler = route(async ({ req, params, auth }) => {
   const input = await parseBody(req, updateSchema);
   const row = await loadMessage(params.id, auth.workspace.id);
   if (!row) throw new ApiError(404, "Message not found", "not_found");
-  const { message, lead } = row;
+  const { message, lead, campaign } = row;
 
   if (input.action === "delete") {
     await db.delete(outreachMessages).where(eq(outreachMessages.id, message.id));
@@ -67,69 +88,73 @@ const actionHandler = route(async ({ req, params, auth }) => {
     if (message.status === "sent" || message.status === "replied") {
       throw new ApiError(409, "Already marked as sent", "already_sent");
     }
+    // Manual-send recording still goes through eligibility, minus provider-only
+    // concerns (the mail was sent from the user's own mailbox). Hard blockers
+    // (suppression, no/invalid address, in-flight provider send) can never be
+    // overridden; everything else needs an explicit, audited override.
+    const eligibility = await evaluateSendEligibility({ workspace: auth.workspace, lead, message, campaign });
+    const providerOnly = new Set([
+      "no_provider", "sender_not_configured", "missing_catalogue", "catalogue_file_missing",
+      "catalogue_too_large", "product_not_found", "attachment_promised_none",
+    ]);
+    const blockers = eligibility.blockers.filter((b) => !providerOnly.has(b.code));
+    const hard = blockers.filter((b) => b.hard);
+    if (hard.length) {
+      throw new ApiError(409, `Cannot mark as sent: ${hard.map((b) => b.message).join(" ")}`, "send_blocked", { blockers });
+    }
+    if (blockers.length && !input.override) {
+      throw new ApiError(
+        409,
+        `Cannot mark as sent yet: ${blockers.map((b) => b.message).join(" ")} ` +
+          `If you already sent this manually, confirm the override to record it.`,
+        "send_blocked",
+        { blockers, requiresOverride: true },
+      );
+    }
     const [updated] = await db
       .update(outreachMessages)
-      .set({ status: "sent", provider: "manual_mark_sent", sentAt: new Date(), updatedAt: new Date() })
-      .where(eq(outreachMessages.id, message.id))
+      .set({ status: "sent", provider: "manual_mark_sent", sentAt: new Date(), updatedAt: new Date(), error: null })
+      .where(and(eq(outreachMessages.id, message.id), sql`${outreachMessages.status} not in ('sent','replied','queued')`))
       .returning();
-    await db.update(leads).set({ status: "contacted" }).where(eq(leads.id, lead.id));
-    await logActivity(auth.workspace.id, "outreach.marked_sent", `Manually marked sent to ${lead.companyName || lead.email}`, {}, lead.id);
+    if (!updated) throw new ApiError(409, "Message was already sent or is being sent.", "already_sent");
+    if (!["replied", "interested", "not_interested", "disqualified"].includes(lead.status)) {
+      await db.update(leads).set({ status: "contacted" }).where(eq(leads.id, lead.id));
+    }
+    await logActivity(
+      auth.workspace.id,
+      blockers.length ? "outreach.marked_sent_override" : "outreach.marked_sent",
+      `Manually marked sent to ${lead.companyName || lead.email}` +
+        (blockers.length ? ` (override: ${blockers.map((b) => b.code).join(", ")})` : ""),
+      {
+        messageId: message.id,
+        override: blockers.length > 0,
+        overrideReason: input.overrideReason || null,
+        overriddenBlockers: blockers.map((b) => b.code),
+      },
+      lead.id,
+    );
     return updated;
   }
 
-  // ---- send through configured provider ----
+  // ---- send through configured provider (centralized safeguards) ----
   if (input.action === "send") {
     rateLimit(`send:${auth.workspace.id}`, 30, 60_000);
-    if (message.status === "sent" || message.status === "replied") {
-      throw new ApiError(409, "Message already sent", "already_sent");
-    }
-    const cfg = emailProviderConfigured();
-    if (!cfg.provider) {
-      throw new ApiError(
-        403,
-        `Sending unavailable: ${cfg.reason} You can still save drafts or use "Mark as sent" after sending manually.`,
-        "no_provider",
-      );
-    }
-    if (!lead.email) throw new ApiError(400, "Lead has no email address", "no_email");
+    const eligibility = await evaluateSendEligibility({ workspace: auth.workspace, lead, message, campaign });
+    if (!eligibility.ok) throw blockerError(eligibility.blockers);
 
-    const suppression = await db.select().from(suppressionContacts).where(eq(suppressionContacts.workspaceId, auth.workspace.id));
-    const guard = canSendTo({ email: lead.email, suppression, priorSends: [] });
-    if (!guard.ok) throw new ApiError(409, guard.reason || "Send blocked", "suppressed");
-
-    const result = await sendEmail({
-      to: lead.email,
-      subject: message.subject,
-      body: message.body,
-      fromName: auth.workspace.senderName,
-      fromEmail: auth.workspace.senderEmail,
+    const claimed = await claimMessageForSend(message, campaign);
+    const result = await executeProviderSend({
+      workspace: auth.workspace,
+      lead,
+      message: claimed,
+      eligibility,
+      req,
     });
-
     if (!result.ok) {
-      const [failed] = await db
-        .update(outreachMessages)
-        .set({ status: "failed", error: result.error, updatedAt: new Date() })
-        .where(eq(outreachMessages.id, message.id))
-        .returning();
-      await logActivity(auth.workspace.id, "outreach.failed", `Send failed for ${lead.companyName || lead.email}: ${result.error.slice(0, 120)}`, {}, lead.id);
-      throw new ApiError(502, `Send failed: ${result.error}`, "send_failed");
-      return failed;
+      // executeProviderSend already recorded status=failed + provider error.
+      throw new ApiError(502, `Send failed: ${result.error}`, "send_failed", { blockers: [] });
     }
-
-    const [sent] = await db
-      .update(outreachMessages)
-      .set({
-        status: "sent",
-        provider: result.provider,
-        providerMessageId: result.messageId,
-        sentAt: new Date(),
-        updatedAt: new Date(),
-        error: null,
-      })
-      .where(eq(outreachMessages.id, message.id))
-      .returning();
-    await db.update(leads).set({ status: "contacted" }).where(eq(leads.id, lead.id));
-    await logActivity(auth.workspace.id, "outreach.sent", `Sent to ${lead.companyName || lead.email} via ${result.provider}`, {}, lead.id);
+    const [sent] = await db.select().from(outreachMessages).where(eq(outreachMessages.id, message.id));
     return sent;
   }
 

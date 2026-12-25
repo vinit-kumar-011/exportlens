@@ -2,12 +2,12 @@ import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
 import { suppressionContacts, leads } from "@/db/schema";
 import { ApiError, route } from "@/lib/api";
-import { parseUnsubscribePayload } from "@/lib/safeguards";
+import { parseUnsubscribeToken } from "@/lib/safeguards";
 import { logActivity } from "@/lib/activity";
 
 /** GET /api/unsubscribe/[token] — resolve who the link belongs to (public, token-authenticated). */
 export const GET = route(async ({ params }) => {
-  const payload = parseUnsubscribePayload(params.token);
+  const payload = await parseUnsubscribeToken(params.token);
   if (!payload) throw new ApiError(400, "Invalid unsubscribe token", "bad_token");
   const [lead] = await db
     .select({ id: leads.id, email: leads.email, companyName: leads.companyName })
@@ -28,7 +28,7 @@ export const GET = route(async ({ params }) => {
 
 /** POST /api/unsubscribe/[token] — add to suppression list (public, token-authenticated). */
 export const POST = route(async ({ params }) => {
-  const payload = parseUnsubscribePayload(params.token);
+  const payload = await parseUnsubscribeToken(params.token);
   if (!payload) throw new ApiError(400, "Invalid unsubscribe token", "bad_token");
   const [lead] = await db
     .select()

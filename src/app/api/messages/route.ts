@@ -41,6 +41,15 @@ export const POST = route(async ({ req, auth }) => {
     .limit(1);
   if (!lead) throw new ApiError(404, "Lead not found", "not_found");
 
+  if (input.productId) {
+    const [product] = await db
+      .select({ id: products.id })
+      .from(products)
+      .where(and(eq(products.id, input.productId), eq(products.workspaceId, auth.workspace.id)))
+      .limit(1);
+    if (!product) throw new ApiError(404, "Product not found", "not_found");
+  }
+
   const [row] = await db
     .insert(outreachMessages)
     .values({

@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
-  canSendTo, isSuppressed, remainingDailyQuota, unsubscribePayload, parseUnsubscribePayload,
+  canSendTo, isSuppressed, remainingDailyQuota, createUnsubscribeToken, parseUnsubscribeToken,
 } from "@/lib/safeguards";
+import { SignJWT } from "jose";
+import { authSecretBytes } from "@/lib/auth-secret";
 
 const clean = { suppression: [], priorSends: [] };
 
@@ -57,27 +59,53 @@ describe("send safeguards", () => {
   });
 });
 
-describe("unsubscribe tokens", () => {
+describe("unsubscribe tokens (signed, expiring)", () => {
   const WS = "17c9f510-8b6e-4928-b008-1e07de9dc607";
   const LEAD = "d1a71de3-78b4-4606-89a9-e80cc8bc7c97";
 
-  it("round-trips workspace+lead and rejects tampering", () => {
-    const token = unsubscribePayload(WS, LEAD);
-    expect(parseUnsubscribePayload(token)).toEqual({ workspaceId: WS, leadId: LEAD });
-    expect(parseUnsubscribePayload(token.slice(0, -2))).toBeNull();
-    expect(parseUnsubscribePayload("garbage")).toBeNull();
-    expect(parseUnsubscribePayload("")).toBeNull();
+  it("round-trips workspace+lead and rejects tampering", async () => {
+    const token = await createUnsubscribeToken(WS, LEAD);
+    expect(await parseUnsubscribeToken(token)).toEqual({ workspaceId: WS, leadId: LEAD });
+    expect(await parseUnsubscribeToken(token.slice(0, -2))).toBeNull();
+    expect(await parseUnsubscribeToken("garbage")).toBeNull();
+    expect(await parseUnsubscribeToken("")).toBeNull();
   });
 
-  it("rejects non-UUID payloads (would otherwise 500 in Postgres)", () => {
-    const bad = Buffer.from("not-a-uuid:lead-1:unsub").toString("base64url");
-    expect(parseUnsubscribePayload(bad)).toBeNull();
-    const bad2 = Buffer.from("not-a-uuid:also-bad:unsub").toString("base64url");
-    expect(parseUnsubscribePayload(bad2)).toBeNull();
+  it("rejects the old forgeable base64 scheme and hand-forged JWTs", async () => {
+    const legacy = Buffer.from(`${WS}:${LEAD}:unsub`).toString("base64url");
+    expect(await parseUnsubscribeToken(legacy)).toBeNull();
+    const forged = await new SignJWT({ purpose: "unsubscribe", workspaceId: WS, leadId: LEAD })
+      .setProtectedHeader({ alg: "HS256" })
+      .sign(new TextEncoder().encode("attacker-guessed-secret-value-0123456789abcdef"));
+    expect(await parseUnsubscribeToken(forged)).toBeNull();
   });
 
-  it("is URL-safe (base64url)", () => {
-    const token = unsubscribePayload("ws-1", "lead-1");
-    expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
+  it("rejects expired tokens and tokens minted for another purpose", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await new SignJWT({ purpose: "unsubscribe", workspaceId: WS, leadId: LEAD })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt(now - 120)
+      .setExpirationTime(now - 60)
+      .sign(authSecretBytes());
+    expect(await parseUnsubscribeToken(expired)).toBeNull();
+
+    // A valid session-shaped JWT must not work as an unsubscribe token.
+    const session = await new SignJWT({ userId: LEAD, workspaceId: WS })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt()
+      .setExpirationTime("1h")
+      .sign(authSecretBytes());
+    expect(await parseUnsubscribeToken(session)).toBeNull();
+  });
+
+  it("cannot be minted for non-UUID identifiers", async () => {
+    await expect(createUnsubscribeToken("ws-1", "lead-1")).rejects.toThrow();
+    await expect(createUnsubscribeToken(WS, "lead-1")).rejects.toThrow();
+  });
+
+  it("is URL-safe", async () => {
+    const token = await createUnsubscribeToken(WS, LEAD);
+    expect(token).toMatch(/^[A-Za-z0-9_.-]+$/);
+    expect(token.split(".")).toHaveLength(3);
   });
 });
