@@ -65,6 +65,7 @@ export async function buildReport(workspaceId: string, f: ReportFilters) {
         SELECT DISTINCT ON (lead_id) lead_id, status
         FROM ${emailVerifications}
         WHERE workspace_id = ${workspaceId}
+          AND lead_id IN (SELECT id FROM ${leads} WHERE ${where})
         ORDER BY lead_id, verified_at DESC
       ) v`,
     )
@@ -80,6 +81,7 @@ export async function buildReport(workspaceId: string, f: ReportFilters) {
         SELECT DISTINCT ON (lead_id) lead_id, buyer_type
         FROM ${aiClassifications}
         WHERE workspace_id = ${workspaceId}
+          AND lead_id IN (SELECT id FROM ${leads} WHERE ${where})
         ORDER BY lead_id, created_at DESC
       ) c`,
     )
@@ -91,7 +93,7 @@ export async function buildReport(workspaceId: string, f: ReportFilters) {
       count: sql<number>`count(*)::int`,
     })
     .from(outreachMessages)
-    .where(sql`${outreachMessages.workspaceId} = ${workspaceId}`)
+    .where(sql`${outreachMessages.workspaceId} = ${workspaceId} AND ${outreachMessages.leadId} IN (SELECT id FROM ${leads} WHERE ${where})`)
     .groupBy(outreachMessages.status);
 
   const interested = await db
@@ -102,7 +104,11 @@ export async function buildReport(workspaceId: string, f: ReportFilters) {
   const byProductCategory = await db
     .select({ category: products.category, count: sql<number>`count(*)::int` })
     .from(products)
-    .where(sql`${products.workspaceId} = ${workspaceId}`)
+    .where(
+      f.productCategory
+        ? sql`${products.workspaceId} = ${workspaceId} AND ${products.category} = ${f.productCategory}`
+        : sql`${products.workspaceId} = ${workspaceId}`,
+    )
     .groupBy(products.category);
 
   const qualifiedRows = await db
@@ -140,6 +146,7 @@ export async function buildReport(workspaceId: string, f: ReportFilters) {
       deliveryRate: sent > 0 ? Math.round((delivered / sent) * 1000) / 10 : 0,
     },
     definitions: {
+      scope: "All lead-derived breakdowns (verification, classification, outreach) count only leads matching the active filters; product-category counts reflect the catalogue, narrowed when productCategory is given.",
       drafted: "Messages saved but never submitted to a provider.",
       sent: "Provider accepted the send (or manually marked sent). Delivery is not confirmed without webhooks.",
       responseRate: "replied / (sent + replied-marked messages).",

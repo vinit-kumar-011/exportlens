@@ -2,7 +2,7 @@ import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
 import { products, productFiles } from "@/db/schema";
 import { ApiError, route } from "@/lib/api";
-import { storeFile, MAX_FILE_SIZE } from "@/lib/storage";
+import { deleteFile, storeFile, MAX_FILE_SIZE } from "@/lib/storage";
 import { logActivity } from "@/lib/activity";
 
 /** POST /api/products/[id]/files — multipart upload of a catalogue PDF or product image. */
@@ -28,18 +28,27 @@ export const POST = route(async ({ req, params, auth }) => {
   }
 
   const kind = file.type === "application/pdf" ? "pdf" : "image";
-  const [row] = await db
-    .insert(productFiles)
-    .values({
-      productId: product.id,
-      filename: file.name.slice(0, 300),
-      storedName: stored.storedName,
-      mimeType: file.type,
-      size: stored.size,
-      kind,
-    })
-    .returning();
-  await logActivity(auth.workspace.id, "product.file", `Uploaded ${kind} "${row.filename}" to ${product.name}`);
+  let row;
+  try {
+    [row] = await db
+      .insert(productFiles)
+      .values({
+        productId: product.id,
+        filename: file.name.slice(0, 300),
+        storedName: stored.storedName,
+        mimeType: file.type,
+        size: stored.size,
+        kind,
+      })
+      .returning();
+  } catch {
+    // Bytes are already on disk but no DB row references them: remove the
+    // stored file so a failed insert never leaves an orphan blob behind.
+    await deleteFile(auth.workspace.id, stored.storedName).catch(() => {});
+    throw new ApiError(500, "Could not save the uploaded file; it was discarded. Please retry.", "storage_failed");
+  }
+  // Activity logging is best-effort: the upload itself already succeeded.
+  await logActivity(auth.workspace.id, "product.file", `Uploaded ${kind} "${row.filename}" to ${product.name}`).catch(() => {});
   return row;
 });
 

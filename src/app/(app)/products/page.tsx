@@ -1,7 +1,7 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Upload, FileText, Trash2, ImageIcon, Eye } from "lucide-react";
-import { api, useApi, toast, fmtDate } from "@/lib/client";
+import { api, fetchFileBlob, useApi, toast, fmtDate } from "@/lib/client";
 import { Card, CardHeader, Button, TextField, TextArea, Modal, EmptyState, PageHeader, Notice, Skeleton, Badge } from "@/components/ui";
 
 type FileRow = { id: string; filename: string; mimeType: string; size: number; kind: string; createdAt: string };
@@ -207,12 +207,45 @@ function UploadModal({ product, onClose, onDone }: { product: Product | null; on
 function FilePreviewModal({ file, onClose }: { file: { id: string; filename: string; kind: string } | null; onClose: () => void }) {
   return (
     <Modal open={!!file} onClose={onClose} title={file?.filename || ""} width="max-w-3xl">
-      {file && file.kind === "pdf" ? (
-        <iframe src={`/api/files/${file.id}`} className="h-[65vh] w-full rounded-lg border border-[var(--color-border)]" title="PDF preview" />
-      ) : file ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={`/api/files/${file.id}`} alt={file.filename} className="mx-auto max-h-[65vh] rounded-lg" />
-      ) : null}
+      {/* Keyed by file id: each preview mounts with fresh state (no effect resets). */}
+      {file ? <FilePreviewBody key={file.id} file={file} /> : null}
     </Modal>
+  );
+}
+
+// Fetches the file through the authenticated client and renders the blob via an
+// object URL. A bare <iframe>/<img src="/api/files/..."> would rely solely on
+// cookies, which are blocked in some preview frames — the bearer-token fetch
+// works everywhere the API client works. The object URL is revoked on unmount
+// (Modal unmounts children when closed, and the key remounts per file).
+function FilePreviewBody({ file }: { file: { id: string; filename: string; kind: string } }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    fetchFileBlob(`/api/files/${file.id}`)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [file.id]);
+
+  if (error) return <Notice tone="bad">Could not load preview: {error}</Notice>;
+  if (!src) return <div className="flex h-[30vh] items-center justify-center text-sm text-[var(--color-muted)]">Loading preview…</div>;
+  return file.kind === "pdf" ? (
+    <iframe src={src} className="h-[65vh] w-full rounded-lg border border-[var(--color-border)]" title="PDF preview" />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt={file.filename} className="mx-auto max-h-[65vh] rounded-lg" />
   );
 }

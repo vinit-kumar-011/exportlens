@@ -53,6 +53,25 @@ export async function api<T = unknown>(url: string, opts: { method?: string; bod
   return json.data as T;
 }
 
+/**
+ * Fetch a file (PDF/image preview) as a blob using the same auth channels as
+ * api() (Bearer + x-session-token; cookies ride along automatically).
+ * <iframe>/<img> src navigation cannot carry headers, so in frames where
+ * cookies are blocked a direct src URL is unauthenticated — callers render
+ * the returned blob via URL.createObjectURL instead.
+ */
+export async function fetchFileBlob(url: string): Promise<Blob> {
+  const token = getToken();
+  const res = await fetch(url, {
+    headers: { ...(token ? { Authorization: `Bearer ${token}`, "x-session-token": token } : {}) },
+  });
+  if (!res.ok) {
+    const json = await res.json().catch(() => null);
+    throw new ApiClientError(json?.error?.message ?? `Request failed (${res.status})`, json?.error?.code, res.status);
+  }
+  return res.blob();
+}
+
 export function useApi<T>(url: string | null) {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: !!url });
   const [tick, setTick] = useState(0);
