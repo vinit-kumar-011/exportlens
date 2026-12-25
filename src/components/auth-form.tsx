@@ -17,12 +17,12 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     e.preventDefault();
     setError("");
     setLoading(true);
-    const report = (window as unknown as { __el_report?: (p: Record<string, unknown>) => void }).__el_report;
     try {
       const res = (await api<{ token?: string }>(`/api/auth/${mode}`, {
         body: mode === "login" ? { email: f.email, password: f.password } : f,
       })) as { token?: string };
-      // Persist the JWT client-side so the session survives cookie-blocking preview frames.
+      // Keep the JWT in memory only (never persisted) so the session also works
+      // in cookie-blocking preview frames; the httpOnly cookie is primary.
       setToken(res?.token ?? null);
       // Verify auth works via the in-memory Bearer token (robust to blocked cookies/localStorage).
       const tk = getToken();
@@ -38,7 +38,6 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       } catch {
         accountStatus = 0;
       }
-      report?.({ k: "auth", mode, ok: true, accountStatus, hasToken: !!tk });
       if (accountStatus !== 200) {
         setError(
           "Signed in, but the session could not be verified. Open the preview URL directly in a new tab, " +
@@ -51,7 +50,6 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       router.push("/dashboard");
     } catch (err) {
       const e2 = err as { message: string; status?: number };
-      report?.({ k: "auth", mode, ok: false, status: e2.status ?? 0, msg: e2.message.slice(0, 200) });
       setError(
         e2.status === 429
           ? "Too many attempts — please wait a couple of minutes and try again."

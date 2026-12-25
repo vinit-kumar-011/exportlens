@@ -5,6 +5,8 @@ import {
   hashPassword, verifyPassword, signSession, readSessionToken, SESSION_COOKIE,
 } from "@/lib/auth";
 import { ensureDefaultTemplates } from "@/lib/template-service";
+import { SignJWT } from "jose";
+import { authSecretBytes, AuthConfigError } from "@/lib/auth-secret";
 
 const runId = Math.random().toString(36).slice(2, 8);
 const EMAIL = `auth-test-${runId}@example.com`;
@@ -41,6 +43,55 @@ describe("auth: session tokens", () => {
 
   it("exposes the agreed cookie name", () => {
     expect(SESSION_COOKIE).toBe("el_session");
+  });
+
+  it("rejects expired tokens", async () => {
+    const expired = await new SignJWT({ userId: "u-1", workspaceId: "w-1" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt(Math.floor(Date.now() / 1000) - 120)
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 60)
+      .sign(authSecretBytes());
+    expect(await readSessionToken(expired)).toBeNull();
+  });
+
+  it("rejects tokens signed with a different secret", async () => {
+    const foreign = await new SignJWT({ userId: "u-1", workspaceId: "w-1" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt()
+      .setExpirationTime("1h")
+      .sign(new TextEncoder().encode("a-completely-different-signing-secret-0123456789"));
+    expect(await readSessionToken(foreign)).toBeNull();
+  });
+});
+
+describe("auth: secret configuration fails safely", () => {
+  const original = process.env.AUTH_SECRET;
+  const restore = () => {
+    if (original === undefined) delete process.env.AUTH_SECRET;
+    else process.env.AUTH_SECRET = original;
+  };
+
+  it("rejects a missing AUTH_SECRET instead of using a fallback", async () => {
+    delete process.env.AUTH_SECRET;
+    try {
+      expect(() => authSecretBytes()).toThrow(AuthConfigError);
+      await expect(signSession({ userId: "u", workspaceId: "w" })).rejects.toThrow(AuthConfigError);
+      // Verification denies rather than trusting anything.
+      expect(await readSessionToken("whatever.token.here")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects short and placeholder secrets", () => {
+    for (const weak of ["short", "dev-secret-change-me", "replace-with-a-long-random-string", "your-auth-secret"]) {
+      process.env.AUTH_SECRET = weak;
+      try {
+        expect(() => authSecretBytes(), weak).toThrow(AuthConfigError);
+      } finally {
+        restore();
+      }
+    }
   });
 });
 

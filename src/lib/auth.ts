@@ -4,13 +4,15 @@ import { cookies } from "next/headers";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users, workspaces, type User, type Workspace } from "@/db/schema";
+import { authSecretBytes } from "@/lib/auth-secret";
 
 export const SESSION_COOKIE = "el_session";
 const MAX_AGE = 60 * 60 * 24 * 7; // 7 days
 
 function secret() {
-  const s = process.env.AUTH_SECRET || "dev-secret-change-me";
-  return new TextEncoder().encode(s);
+  // Throws AuthConfigError when AUTH_SECRET is missing/weak — never falls back
+  // to a hardcoded secret. readSessionToken catches it and denies access.
+  return authSecretBytes();
 }
 
 export type SessionPayload = { userId: string; workspaceId: string };

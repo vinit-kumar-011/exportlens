@@ -26,7 +26,10 @@ export const POST = publicRoute(async ({ req, params }) => {
   const action = params.action;
 
   if (action === "logout") {
-    store.delete(SESSION_COOKIE);
+    // Expire with the SAME attributes the cookie was set with (Secure/
+    // SameSite=None/Partitioned on https) — a bare delete() may not match
+    // and leave the old cookie in place.
+    store.set(SESSION_COOKIE, "", { ...sessionCookieOptions(req), maxAge: 0, expires: new Date(0) });
     return { ok: true };
   }
 

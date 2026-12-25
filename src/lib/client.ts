@@ -2,40 +2,25 @@
 import { useCallback, useEffect, useState } from "react";
 
 export class ApiClientError extends Error {
-  constructor(message: string, public code?: string, public status?: number) {
+  constructor(message: string, public code?: string, public status?: number, public details?: unknown) {
     super(message);
   }
 }
 
-const TOKEN_KEY = "el_token";
-
-// In-memory token. Critical for cross-site preview frames that block BOTH cookies
-// and localStorage: a module-level variable is immune to both. Persisted to
-// localStorage only as a best-effort refresh-survival fallback.
+// In-memory session token ONLY — deliberately never persisted to localStorage
+// or any other browser-accessible storage (a persisted JWT is stealable by any
+// XSS and survives logout attempts). The primary session channel is the
+// httpOnly `el_session` cookie set by the server; this in-memory copy exists
+// solely for cross-site preview frames that block cookies entirely, and it
+// dies on page reload (the cookie takes over in normal browsers).
 let memoryToken: string | null = null;
-try {
-  memoryToken = localStorage.getItem(TOKEN_KEY);
-} catch {
-  /* storage blocked */
-}
 
-/** Session token stored client-side so auth survives preview frames that block cookies. */
+/** In-memory session token (preview-frame compatibility; see note above). */
 export function getToken(): string | null {
-  if (memoryToken) return memoryToken;
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return memoryToken;
 }
 export function setToken(t: string | null) {
   memoryToken = t;
-  try {
-    if (t) localStorage.setItem(TOKEN_KEY, t);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    /* storage may be unavailable */
-  }
 }
 
 export async function api<T = unknown>(url: string, opts: { method?: string; body?: unknown; form?: FormData } = {}): Promise<T> {
@@ -64,7 +49,7 @@ export async function api<T = unknown>(url: string, opts: { method?: string; bod
       window.location.href = "/login";
     }
   }
-  if (!res.ok) throw new ApiClientError(json?.error?.message ?? `Request failed (${res.status})`, json?.error?.code, res.status);
+  if (!res.ok) throw new ApiClientError(json?.error?.message ?? `Request failed (${res.status})`, json?.error?.code, res.status, json?.error?.details);
   return json.data as T;
 }
 

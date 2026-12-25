@@ -8,6 +8,8 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public code = "error",
+    /** Optional machine-readable payload (e.g. send blockers) returned as error.details. */
+    public details?: unknown,
   ) {
     super(message);
   }
@@ -56,7 +58,32 @@ export function route<C = unknown>(
       return Response.json({ data: result ?? { ok: true } });
     } catch (e) {
       if (e instanceof ApiError) {
-        return Response.json({ error: { message: e.message, code: e.code } }, { status: e.status });
+        return Response.json(
+          { error: { message: e.message, code: e.code, ...(e.details !== undefined ? { details: e.details } : {}) } },
+          { status: e.status },
+        );
+      }
+      // Zod failures from direct .parse() calls in routes are client errors, not 500s.
+      if (e instanceof z.ZodError) {
+        const first = e.issues[0];
+        return Response.json(
+          {
+            error: {
+              message: first ? `${first.path.join(".")}: ${first.message}` : "Validation failed",
+              code: "validation",
+            },
+          },
+          { status: 400 },
+        );
+      }
+      // Duck-typed HTTP errors (e.g. rate limiter's 429) keep their contract
+      // instead of collapsing into a generic 500.
+      const duck = e as { status?: unknown; code?: unknown; message?: unknown } | null;
+      if (duck && typeof duck.status === "number" && duck.status >= 400 && duck.status < 600 && typeof duck.code === "string") {
+        return Response.json(
+          { error: { message: String(duck.message || "Request failed"), code: duck.code } },
+          { status: duck.status },
+        );
       }
       console.error("API error:", e);
       return Response.json(

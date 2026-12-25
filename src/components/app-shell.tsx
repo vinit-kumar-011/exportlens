@@ -42,8 +42,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    setToken(null);
-    await api("/api/auth/logout", { method: "POST", body: {} });
+    try {
+      // Server clears the httpOnly cookie first (token still in memory so the
+      // request is authenticated), then the in-memory copy is dropped.
+      await api("/api/auth/logout", { method: "POST", body: {} });
+    } catch {
+      /*Even if the call fails, local session state is cleared below. */
+    } finally {
+      setToken(null);
+    }
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- full navigation after logout
     window.location.assign("/login");
   };
