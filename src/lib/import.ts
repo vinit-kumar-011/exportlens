@@ -52,6 +52,8 @@ export type ParsedRow = {
   data: Partial<Record<LeadField, string>>;
   errors: string[];
   duplicateOf?: { email?: string; domain?: string; companyLocation?: string };
+  /** Workspace id of the first pre-existing lead this row duplicates (merge target hint). */
+  duplicateOfId?: string;
   duplicateReasons: DuplicateReason[];
 };
 
@@ -132,7 +134,7 @@ export function applyMapping(record: Record<string, string>, mapping: Record<str
   return out;
 }
 
-export type ExistingLeadKey = { email?: string | null; website?: string | null; companyName?: string | null; city?: string | null; state?: string | null; country?: string | null };
+export type ExistingLeadKey = { id?: string; email?: string | null; website?: string | null; companyName?: string | null; city?: string | null; state?: string | null; country?: string | null };
 
 /** Validate one row and detect duplicates against existing leads + rows earlier in the batch. */
 export function buildPreviewRows(
@@ -168,6 +170,7 @@ export function buildPreviewRows(
     const dupReasons = new Set<DuplicateReason>();
     const vsExisting = findDuplicates(candidate, existing);
     if (vsExisting.length) vsExisting[0].reasons.forEach((r) => dupReasons.add(r));
+    const duplicateOfId = vsExisting.length ? existing[vsExisting[0].index]?.id : undefined;
     const vsBatch = findDuplicates(candidate, batch);
     if (vsBatch.length) {
       vsBatch[0].reasons.forEach((r) => dupReasons.add(r));
@@ -179,6 +182,7 @@ export function buildPreviewRows(
       data,
       errors,
       duplicateReasons: [...dupReasons],
+      ...(duplicateOfId ? { duplicateOfId } : {}),
     });
     batch.push(candidate);
   });

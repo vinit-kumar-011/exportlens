@@ -6,6 +6,7 @@ import { ApiError, parseBody, route } from "@/lib/api";
 import { companyLocationKey, domainOf } from "@/lib/leads-core";
 import { normalizeEmail } from "@/lib/email-syntax";
 import { logActivity } from "@/lib/activity";
+import { mergeDuplicateLeads } from "@/lib/lead-merge";
 
 /**
  * GET  → duplicate groups (pairs/groups sharing email, domain, or company+location)
@@ -76,38 +77,20 @@ const mergeSchema = z.object({
   mergeIds: z.array(z.string().uuid()).min(1),
 });
 
+/**
+ * POST /api/leads/duplicates — data-preserving merge (see lib/lead-merge.ts):
+ * history is reassigned to the surviving lead in one transaction; only the
+ * duplicate lead rows themselves are deleted.
+ */
 export const POST = route(async ({ req, auth }) => {
   const { keepId, mergeIds } = await parseBody(req, mergeSchema);
-  const all = await db
-    .select()
-    .from(leads)
-    .where(and(eq(leads.workspaceId, auth.workspace.id), inArray(leads.id, [keepId, ...mergeIds])));
-  const keep = all.find((l) => l.id === keepId);
-  if (!keep) throw new ApiError(404, "Merge target not found", "not_found");
-
-  const mergedIds = mergeIds.filter((id) => all.some((l) => l.id === id));
-  if (!mergedIds.length) throw new ApiError(400, "No mergeable leads found", "validation");
-
-  // Fill empty fields on the kept lead from the merged ones, concatenate notes.
-  const patch: Record<string, unknown> = { updatedAt: new Date() };
-  const fill = ["contactName", "jobTitle", "website", "email", "phone", "country", "state", "city", "productInterest", "buyerCategory", "sourceUrl"] as const;
-  for (const m of all.filter((l) => mergedIds.includes(l.id))) {
-    for (const f of fill) {
-      if (!keep[f] && m[f]) patch[f] = m[f];
-    }
-  }
-  const notes = [keep.notes, ...all.filter((l) => mergedIds.includes(l.id)).map((l) => l.notes)]
-    .filter(Boolean)
-    .join("\n--- merged ---\n");
-  if (notes) patch.notes = notes;
-
-  await db.transaction(async (tx) => {
-    if (Object.keys(patch).length > 1) {
-      await tx.update(leads).set(patch).where(eq(leads.id, keepId));
-    }
-    await tx.delete(leads).where(inArray(leads.id, mergedIds));
-  });
-
-  await logActivity(auth.workspace.id, "lead.merged", `Merged ${mergedIds.length} duplicate(s) into ${keep.companyName || keep.email || keep.id}`, { mergedIds }, keepId);
-  return { kept: keepId, merged: mergedIds };
+  const { mergedIds, reassigned } = await mergeDuplicateLeads({ workspaceId: auth.workspace.id, keepId, mergeIds });
+  await logActivity(
+    auth.workspace.id,
+    "lead.merged",
+    `Merged ${mergedIds.length} duplicate(s) into ${keepId} (history preserved: ${JSON.stringify(reassigned)})`,
+    { mergedIds, ...reassigned },
+    keepId,
+  );
+  return { kept: keepId, merged: mergedIds, reassigned };
 });

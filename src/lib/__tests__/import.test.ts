@@ -98,6 +98,17 @@ describe("CSV import", () => {
     ]);
     expect(p2.rows[0].duplicateReasons).toContain("email");
   });
+
+  it("exposes the existing lead id as the merge target for duplicate rows", () => {
+    const mapping = suggestMapping(["company_name", "email"]);
+    const existingId = "17c9f510-8b6e-4928-b008-1e07de9dc607";
+    const preview = buildPreviewRows(
+      [{ company_name: "E", email: "existing@example.com" }],
+      mapping,
+      [{ id: existingId, email: "existing@example.com" }],
+    );
+    expect(preview.rows[0].duplicateOfId).toBe(existingId);
+  });
 });
 
 describe("duplicate keys & syntax helpers", () => {

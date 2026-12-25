@@ -3,7 +3,9 @@ import { db } from "@/db";
 import { leads } from "@/db/schema";
 import { ApiError, route } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
-import { buildPreviewRows, parseCsv, parsePaste, parseJsonLeads, applyMapping, suggestMapping, type LeadField, rawLeadSchema } from "@/lib/import";
+import { buildPreviewRows, parseCsv, parsePaste, parseJsonLeads, applyMapping, suggestMapping, type LeadField, rawLeadSchema, leadFields } from "@/lib/import";
+import { normalizeEmail } from "@/lib/email-syntax";
+import { companyLocationKey } from "@/lib/leads-core";
 import { z } from "zod";
 
 const previewSchema = z.object({
@@ -74,6 +76,31 @@ export const POST = route(async ({ req, auth }) => {
   let merged = 0;
   let rejected = 0;
   const errors: { row: number; message: string }[] = [];
+  const mergeDetails: { row: number; intoId: string; filledFields: string[] }[] = [];
+
+  // Key → leadId indexes so "merge" rows can resolve a target even when the
+  // duplicate is another row created earlier in this same import batch.
+  const byEmail = new Map<string, string>();
+  const byLocation = new Map<string, string>();
+  const indexLead = (id: string, l: { email?: string | null; companyName?: string | null; city?: string | null; state?: string | null; country?: string | null }) => {
+    const e = normalizeEmail(l.email || "");
+    if (e && !byEmail.has(e)) byEmail.set(e, id);
+    const loc = companyLocationKey({ companyName: l.companyName ?? null, city: l.city ?? null, state: l.state ?? null, country: l.country ?? null });
+    if (l.companyName && !byLocation.has(loc)) byLocation.set(loc, id);
+  };
+  for (const e of existing) indexLead(e.id, e);
+
+  const resolveMergeTarget = (row: (typeof preview.rows)[number]): string | null => {
+    if (row.duplicateOfId) return row.duplicateOfId;
+    const e = normalizeEmail(row.data.email || "");
+    if (e && byEmail.has(e)) return byEmail.get(e)!;
+    const loc = companyLocationKey({
+      companyName: row.data.companyName ?? null, city: row.data.city ?? null,
+      state: row.data.state ?? null, country: row.data.country ?? null,
+    });
+    if (row.data.companyName && byLocation.has(loc)) return byLocation.get(loc)!;
+    return null;
+  };
 
   for (const row of preview.rows) {
     const decision = decisionByRow.get(row.rowNumber);
@@ -85,18 +112,55 @@ export const POST = route(async ({ req, auth }) => {
     const action = decision?.action || (row.duplicateReasons.length && input.skipDuplicates ? "skip" : "create");
     if (action === "skip") { skipped++; continue; }
 
-    if (action === "merge" && decision?.mergeIntoId) {
-      const [target] = await db
-        .update(leads)
-        .set({
-          notes: [null, row.data.notes].filter(Boolean).join("\n---\n") || null,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(leads.id, decision.mergeIntoId), eq(leads.workspaceId, auth.workspace.id)))
-        .returning({ id: leads.id });
-      if (target) { merged++; continue; }
-      errors.push({ row: row.rowNumber, message: "Merge target not found" });
-      rejected++;
+    if (action === "merge") {
+      const targetId = decision?.mergeIntoId || resolveMergeTarget(row);
+      if (!targetId) {
+        rejected++;
+        errors.push({
+          row: row.rowNumber,
+          message:
+            "Merge requested but no existing lead matches this row. " +
+            "Create it first, or merge manually from the Duplicates page.",
+        });
+        continue;
+      }
+      // Data-preserving merge in a transaction: fill only empty fields,
+      // keep every existing non-empty value (including notes), append provenance.
+      const filledFields = await db.transaction(async (tx) => {
+        const [target] = await tx
+          .select()
+          .from(leads)
+          .where(and(eq(leads.id, targetId), eq(leads.workspaceId, auth.workspace.id)))
+          .for("update");
+        if (!target) return null;
+        const patch: Record<string, unknown> = { updatedAt: new Date() };
+        const filled: string[] = [];
+        for (const f of leadFields) {
+          if (f === "notes") continue;
+          const incoming = row.data[f];
+          if (!target[f] && incoming) {
+            patch[f] = incoming;
+            filled.push(f);
+          }
+        }
+        if (row.data.notes) {
+          const combined = [target.notes, `[import merge row ${row.rowNumber}]\n${row.data.notes}`]
+            .filter(Boolean)
+            .join("\n---\n");
+          if (combined !== target.notes) patch.notes = combined;
+        }
+        if (Object.keys(patch).length > 1) {
+          await tx.update(leads).set(patch).where(eq(leads.id, targetId));
+        }
+        return filled;
+      });
+      if (filledFields === null) {
+        errors.push({ row: row.rowNumber, message: "Merge target not found" });
+        rejected++;
+        continue;
+      }
+      merged++;
+      mergeDetails.push({ row: row.rowNumber, intoId: targetId, filledFields });
       continue;
     }
 
@@ -106,7 +170,7 @@ export const POST = route(async ({ req, auth }) => {
       errors.push({ row: row.rowNumber, message: "Invalid row data" });
       continue;
     }
-    await db.insert(leads).values({
+    const [inserted] = await db.insert(leads).values({
       workspaceId: auth.workspace.id,
       companyName: row.data.companyName || null,
       contactName: row.data.contactName || null,
@@ -124,13 +188,20 @@ export const POST = route(async ({ req, auth }) => {
       notes: row.data.notes || null,
       status: "newly_discovered",
       origin: "imported",
-    });
+    }).returning({ id: leads.id });
+    if (inserted) indexLead(inserted.id, row.data);
     created++;
   }
 
-  await logActivity(auth.workspace.id, "lead.imported", `Import: ${created} created, ${skipped} skipped, ${merged} merged, ${rejected} rejected`);
+  await logActivity(
+    auth.workspace.id,
+    "lead.imported",
+    `Import: ${created} created, ${skipped} skipped, ${merged} merged, ${rejected} rejected`,
+    { mergeDetails },
+  );
   return {
     summary: { created, skipped, merged, rejected, total: preview.total, duplicateCount: preview.duplicateCount },
+    mergeDetails,
     errors: errors.slice(0, 50),
   };
 });
