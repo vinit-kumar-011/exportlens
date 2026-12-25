@@ -279,7 +279,10 @@ export async function evaluateSendEligibility(args: {
     } else if (campaign.status !== "running") {
       push("campaign_not_running", `Campaign is "${campaign.status}". Resume it (status must be "running") before sending.`);
     } else {
-      const sentToday = await countCampaignToday(campaign.id, true);
+      // Advisory snapshot counts accepted sends only; the atomic claim path
+      // reserves quota for in-flight sends, so counting queued here would
+      // make a batch block itself.
+      const sentToday = await countCampaignToday(campaign.id, false);
       if (sentToday >= (campaign.dailyLimit ?? 20)) {
         push("quota_exceeded", `Daily campaign limit reached (${sentToday}/${campaign.dailyLimit ?? 20} sent today).`);
       }

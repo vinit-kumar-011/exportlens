@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { Plus, Pause, Play, Trash2, FileEdit, Rocket } from "lucide-react";
+import { Plus, Pause, Play, Trash2, FileEdit, Rocket, Send } from "lucide-react";
 import { api, useApi, toast, fmtDateTime } from "@/lib/client";
 import { Card, CardHeader, Button, TextField, SelectField, Modal, EmptyState, PageHeader, Notice, Badge, Skeleton } from "@/components/ui";
 
@@ -24,8 +24,34 @@ export default function CampaignsPage() {
   const act = async (c: Campaign, action: "pause" | "resume" | "complete") => {
     setBusy(c.id);
     try {
-      await api(`/api/campaigns/${c.id}`, { body: { action } });
+      // Lifecycle actions are PUT on /api/campaigns/[id] (POST is for actions like generate/send).
+      await api(`/api/campaigns/${c.id}`, { method: "PUT", body: { action } });
       toast("ok", `Campaign ${action}d`);
+      reload();
+    } catch (e) {
+      toast("bad", (e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const sendDrafts = async (c: Campaign) => {
+    if (!confirm(`Send up to ${c.dailyLimit ?? 20} eligible draft(s) of "${c.name}" through the configured email provider? Ineligible recipients will be skipped and reported.`)) return;
+    setBusy(`send:${c.id}`);
+    try {
+      const res = await api<{ sent: number; failed: { error: string }[]; skipped: { reasons: string[] }[]; quotaRemaining: number; note?: string }>(
+        `/api/campaigns/${c.id}`,
+        { body: { action: "send_drafts" } },
+      );
+      if (res.note) toast("ok", res.note);
+      else {
+        toast(
+          res.failed.length ? "bad" : "ok",
+          `Sent ${res.sent}${res.failed.length ? `, ${res.failed.length} failed (${res.failed[0]?.error})` : ""}` +
+            `${res.skipped.length ? `, ${res.skipped.length} skipped (${res.skipped[0]?.reasons[0] || ""})` : ""}` +
+            ` · ${res.quotaRemaining} quota left today`,
+        );
+      }
       reload();
     } catch (e) {
       toast("bad", (e as Error).message);
@@ -89,12 +115,25 @@ export default function CampaignsPage() {
                 <FileEdit className="size-3.5" /> Generate drafts
               </Button>
               {c.status === "running" && (
-                <Button size="sm" onClick={() => act(c, "pause")} loading={busy === c.id}><Pause className="size-3.5" /> Pause</Button>
+                <>
+                  <Button size="sm" onClick={() => act(c, "pause")} loading={busy === c.id}><Pause className="size-3.5" /> Pause</Button>
+                  <Button
+                    size="sm" variant="primary"
+                    onClick={() => sendDrafts(c)}
+                    loading={busy === `send:${c.id}`}
+                    disabled={!c.stats.draft}
+                    title={c.stats.draft ? "Send eligible drafts now (daily quota enforced)" : "No drafts to send — generate drafts first"}
+                  >
+                    <Send className="size-3.5" /> Send drafts{c.stats.draft ? ` (${c.stats.draft})` : ""}
+                  </Button>
+                </>
               )}
               {(c.status === "paused" || c.status === "draft") && (
                 <Button size="sm" onClick={() => act(c, "resume")} loading={busy === c.id}><Play className="size-3.5" /> Resume</Button>
               )}
-              <Button size="sm" onClick={() => act(c, "complete")} loading={busy === c.id}><Rocket className="size-3.5" /> Complete</Button>
+              {c.status !== "completed" && (
+                <Button size="sm" onClick={() => act(c, "complete")} loading={busy === c.id}><Rocket className="size-3.5" /> Complete</Button>
+              )}
               <Button size="sm" variant="danger" onClick={() => remove(c)} loading={busy === c.id}><Trash2 className="size-3.5" /></Button>
               <Link href={`/outreach`} className="ml-auto self-center text-xs text-[var(--color-accent)] hover:underline">
                 Open in Outreach Studio →
@@ -107,7 +146,7 @@ export default function CampaignsPage() {
       <div className="mt-4">
         <Notice tone="info">
           Duplicate-send prevention: one message per lead per campaign (unique index) plus a 30-day cross-campaign
-          cooldown and suppression-list checks. Failed sends are recorded with their error and can be retried.
+          cooldown and suppression-list checks. Resume the campaign, then “Send drafts” delivers eligible drafts through the configured provider (daily quota enforced server-side); failures are recorded with their error and can be retried.
         </Notice>
       </div>
 
@@ -215,7 +254,7 @@ function GenerateModal({ campaign, onClose, onDone }: { campaign: Campaign | nul
     <Modal open={!!campaign} onClose={onClose} title={`Generate drafts — ${campaign?.name || ""}`} width="max-w-2xl">
       <div className="space-y-3">
         <div className="flex items-center justify-between text-xs">
-          <span className="text-[var(--color-muted)]">{eligible.length} lead(s) with email · send safeguards apply (suppression, duplicates, cooldown)</span>
+          <span className="text-[var(--color-muted)]">{eligible.length} lead(s) with email · drafts are only generated for qualified/approved leads; everyone else is reported as skipped</span>
           <button
             className="text-[var(--color-accent)] hover:underline"
             onClick={() => setSelected(selected.size === eligible.length ? new Set() : new Set(eligible.map((l) => l.id)))}
