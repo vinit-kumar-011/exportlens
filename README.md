@@ -8,20 +8,20 @@ Pipeline: **DISCOVER → EXTRACT → VALIDATE → CLASSIFY → ORGANIZE → OUTR
 
 ## Stack
 
-- **Next.js 15 (App Router) + React 19 + TypeScript**
-- **PostgreSQL + Drizzle ORM** (16 tables, FK constraints, unique indexes, workspace isolation; committed migration in `drizzle/`)
+- **Next.js 16.4.6 (App Router) + React 19.2 + TypeScript**
+- **PostgreSQL + Drizzle ORM** (16 tables, FK constraints, unique indexes, workspace isolation; committed migrations in `drizzle/` — `0000` initial schema + `0001` DB-backed rate limits & session revocation)
 - **Zod** server-side validation, consistent `{data}` / `{error:{message,code,details?}}` contract
-- **JWT sessions** (httpOnly `el_session` cookie; in-memory-only token fallback for cookie-blocking preview frames — never persisted to localStorage), bcrypt password hashing, route rate-limits (429 contract)
+- **JWT sessions with server-side revocation** (httpOnly `el_session` cookie; in-memory-only token fallback for cookie-blocking preview frames — never persisted to localStorage; per-user session-version epoch so logout/password-change immediately invalidate outstanding tokens), bcrypt password hashing, DB-backed shared rate-limits (429 contract)
 - **Tailwind CSS v4** premium dark/light B2S UI, recharts visualisations
-- **Vitest** test suite (98 tests, executed against a real PostgreSQL) + GitHub Actions CI on every push
+- **Vitest** test suite (106 tests, executed against a real PostgreSQL) + GitHub Actions CI on every push
 
 ## Quick start
 
 ```bash
 cp .env.example .env          # set DATABASE_URL + AUTH_SECRET (both required); everything else is optional
 npm ci                        # or: npm install
-npm run db:migrate            # apply committed migrations (fresh DBs)
-# existing databases created ad-hoc can instead run: npm run db:push
+npm run db:migrate            # apply committed migrations — fresh databases AND upgrades (0000 + 0001)
+# ad-hoc development databases can instead run: npm run db:push
 npm run dev                   # development on :3000
 # or production:
 npm run build && npm start
@@ -33,7 +33,11 @@ a random value of at least 32 characters (`openssl rand -hex 32`).
 
 Required env: `DATABASE_URL`, `AUTH_SECRET`. Optional (each enables a labelled capability):
 `GEMINI_API_KEY`, `GEMINI_MODEL`, `ZEROBOUNCE_API_KEY`, `SMTP_*`/`RESEND_API_KEY`,
-`GOOGLE_CSE_API_KEY`/`GOOGLE_CSE_API_ID`. See `.env.example`.
+`GOOGLE_CSE_API_KEY`/`GOOGLE_CSE_ID`, `EMAIL_PROVIDER` (`smtp`|`resend` selection override) and `OUTREACH_PACING_MS` (campaign send pacing, default 200 ms). See `.env.example`.
+
+Environment presence is **not** treated as a verified connection: `/api/integrations` reports
+each capability as `not_configured`, `not_tested` (credentials present, never tested),
+`connected` (only after a live test succeeds) or `error`.
 
 ## Modules
 
@@ -116,11 +120,12 @@ workspace isolation (leads + files), DB-level duplicate-send constraint.
 - **Real sending** requires SMTP or Resend credentials; otherwise draft-only mode.
 - **Discovery connectors** (LinkedIn, ImportYeti, Alibaba, IndiaMART, trade shows) are
   adapter stubs with `requires_configuration` status — no scraping, no invented endpoints.
-  Google CSE works with `GOOGLE_CSE_API_*`.
+  Google CSE works with `GOOGLE_CSE_API_KEY` + `GOOGLE_CSE_ID`.
 - Screenshots: capture from the running preview (no headless browser in this sandbox).
-- **Rate limiting is in-memory per process** (see the note in `src/lib/rate-limit.ts`):
-  limits are exact for single-instance deployments; multi-instance serverless would
-  need a shared store. Counters reset on restart.
+- **Rate limiting is DB-backed** (`rate_limits` table, atomic fixed-window upsert in
+  `src/lib/rate-limit.ts`): limits are shared across instances and survive restarts,
+  with opportunistic cleanup of expired windows. If the database is unreachable the
+  limited endpoints fail closed — they require the database anyway.
 - **Catalogue storage is local disk** (`STORAGE_DIR`, 15 MB/file, magic-byte validated):
   fine for single-instance hosting; ephemeral/serverless filesystems need the planned
   object-storage implementation behind the same `src/lib/storage.ts` interface.
