@@ -5,7 +5,8 @@ import { db } from "@/db";
 import { users, workspaces } from "@/db/schema";
 import { ApiError, clientIp, parseBody, publicRoute } from "@/lib/api";
 import {
-  SESSION_COOKIE, hashPassword, sessionCookieOptions, signSession, verifyPassword,
+  SESSION_COOKIE, hashPassword, readSessionToken, revokeUserSessions, sessionCookieOptions,
+  signSession, tokenFromRequest, verifyPassword,
 } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limit";
 import { ensureDefaultTemplates } from "@/lib/template-service";
@@ -26,6 +27,13 @@ export const POST = publicRoute(async ({ req, params }) => {
   const action = params.action;
 
   if (action === "logout") {
+    // Revoke server-side too: bump the user's session epoch so any copied or
+    // still-cached JWT stops working immediately, not just at cookie expiry.
+    const presented = tokenFromRequest(req) || store.get(SESSION_COOKIE)?.value || null;
+    if (presented) {
+      const session = await readSessionToken(presented).catch(() => null);
+      if (session) await revokeUserSessions(session.userId);
+    }
     // Expire with the SAME attributes the cookie was set with (Secure/
     // SameSite=None/Partitioned on https) — a bare delete() may not match
     // and leave the old cookie in place.
@@ -34,7 +42,7 @@ export const POST = publicRoute(async ({ req, params }) => {
   }
 
   if (action === "register") {
-    rateLimit(`register:${clientIp(req)}`, 10, 10 * 60_000);
+    await rateLimit(`register:${clientIp(req)}`, 10, 10 * 60_000);
     const input = await parseBody(req, registerSchema);
     const [exists] = await db.select({ id: users.id }).from(users).where(eq(users.email, input.email));
     if (exists) throw new ApiError(409, "An account with this email already exists", "email_taken");
@@ -52,15 +60,15 @@ export const POST = publicRoute(async ({ req, params }) => {
       return { u, w };
     });
     await ensureDefaultTemplates(result.w.id);
-    const token = await signSession({ userId: result.u.id, workspaceId: result.w.id });
+    const token = await signSession({ userId: result.u.id, workspaceId: result.w.id, sessionVersion: result.u.sessionVersion ?? 0 });
     store.set(SESSION_COOKIE, token, sessionCookieOptions(req));
     return { token, user: { id: result.u.id, name: result.u.name, email: result.u.email }, workspace: { id: result.w.id, name: result.w.name } };
   }
 
   if (action === "login") {
-    rateLimit(`login:${clientIp(req)}`, 20, 5 * 60_000);
+    await rateLimit(`login:${clientIp(req)}`, 20, 5 * 60_000);
     const input = await parseBody(req, loginSchema);
-    rateLimit(`login:${input.email}`, 8, 5 * 60_000);
+    await rateLimit(`login:${input.email}`, 8, 5 * 60_000);
     const [row] = await db
       .select({ u: users, w: workspaces })
       .from(users)
@@ -71,7 +79,7 @@ export const POST = publicRoute(async ({ req, params }) => {
       row?.u.passwordHash || "$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinv",
     );
     if (!row || !ok) throw new ApiError(401, "Invalid email or password", "invalid_credentials");
-    const token = await signSession({ userId: row.u.id, workspaceId: row.w.id });
+    const token = await signSession({ userId: row.u.id, workspaceId: row.w.id, sessionVersion: row.u.sessionVersion ?? 0 });
     store.set(SESSION_COOKIE, token, sessionCookieOptions(req));
     return { token, user: { id: row.u.id, name: row.u.name, email: row.u.email }, workspace: { id: row.w.id, name: row.w.name } };
   }

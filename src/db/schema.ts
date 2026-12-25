@@ -22,6 +22,9 @@ export const users = pgTable("users", {
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
   passwordHash: text("password_hash").notNull(),
+  // Session revocation epoch: incremented on logout / password change so
+  // previously issued JWTs (stateless, 7-day expiry) stop working immediately.
+  sessionVersion: integer("session_version").default(0).notNull(),
   createdAt: ts(),
 });
 
@@ -369,6 +372,20 @@ export const suppressionContacts = pgTable(
     createdAt: ts(),
   },
   (t) => [uniqueIndex("suppression_unique").on(t.workspaceId, t.email)],
+);
+
+// ---------- Rate limiting (shared, DB-backed) ----------
+// Fixed-window counters shared across all server instances. Updated with a
+// single atomic upsert (see src/lib/rate-limit.ts), so concurrent requests
+// cannot race past the limit. Rows are cleaned up opportunistically.
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    key: text("key").primaryKey(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull().default(1),
+  },
+  (t) => [index("rate_limits_window_idx").on(t.windowStart)],
 );
 
 // ---------- Relations ----------

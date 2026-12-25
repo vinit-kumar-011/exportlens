@@ -3,7 +3,10 @@ import { z } from "zod";
 import { db } from "@/db";
 import { users, workspaces } from "@/db/schema";
 import { ApiError, parseBody, route } from "@/lib/api";
-import { hashPassword, verifyPassword } from "@/lib/auth";
+import { cookies } from "next/headers";
+import {
+  SESSION_COOKIE, hashPassword, sessionCookieOptions, signSession, verifyPassword,
+} from "@/lib/auth";
 
 /** GET /api/account — current user + workspace settings. */
 export const GET = route(async ({ auth }) => ({
@@ -29,14 +32,24 @@ const updateSchema = z.object({
 export const PUT = route(async ({ req, auth }) => {
   const input = await parseBody(req, updateSchema);
 
+  let freshToken: string | null = null;
   if (input.newPassword) {
     if (!input.currentPassword) throw new ApiError(400, "Current password required", "validation");
     const ok = await verifyPassword(input.currentPassword, auth.user.passwordHash);
     if (!ok) throw new ApiError(403, "Current password is incorrect", "bad_password");
+    // Advance the session epoch: every other outstanding session is revoked.
+    // This caller receives a fresh token at the new epoch (cookie + body, the
+    // client captures body tokens automatically) so they stay signed in.
+    const newVersion = (auth.user.sessionVersion ?? 0) + 1;
     await db
       .update(users)
-      .set({ passwordHash: await hashPassword(input.newPassword) })
+      .set({ passwordHash: await hashPassword(input.newPassword), sessionVersion: newVersion })
       .where(eq(users.id, auth.user.id));
+    freshToken = await signSession({
+      userId: auth.user.id, workspaceId: auth.workspace.id, sessionVersion: newVersion,
+    });
+    const store = await cookies();
+    store.set(SESSION_COOKIE, freshToken, sessionCookieOptions(req));
   }
 
   if (input.name) {
@@ -53,5 +66,5 @@ export const PUT = route(async ({ req, auth }) => {
       .where(eq(workspaces.id, auth.workspace.id));
   }
 
-  return { ok: true };
+  return freshToken ? { ok: true, token: freshToken } : { ok: true };
 });

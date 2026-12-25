@@ -1,7 +1,7 @@
 import { SignJWT, jwtVerify } from "jose";
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users, workspaces, type User, type Workspace } from "@/db/schema";
 import { authSecretBytes } from "@/lib/auth-secret";
@@ -15,7 +15,9 @@ function secret() {
   return authSecretBytes();
 }
 
-export type SessionPayload = { userId: string; workspaceId: string };
+export type SessionPayload = { userId: string; workspaceId: string; sessionVersion?: number };
+
+export type VerifiedSession = { userId: string; workspaceId: string; sessionVersion: number };
 
 export async function signSession(payload: SessionPayload) {
   return new SignJWT(payload)
@@ -25,16 +27,36 @@ export async function signSession(payload: SessionPayload) {
     .sign(secret());
 }
 
-export async function readSessionToken(token: string): Promise<SessionPayload | null> {
+export async function readSessionToken(token: string): Promise<VerifiedSession | null> {
   try {
     const { payload } = await jwtVerify(token, secret());
     if (typeof payload.userId === "string" && typeof payload.workspaceId === "string") {
-      return { userId: payload.userId, workspaceId: payload.workspaceId };
+      const v = payload.sessionVersion;
+      return {
+        userId: payload.userId,
+        workspaceId: payload.workspaceId,
+        // Tokens issued before session-versioning existed have no claim;
+        // treat them as version 0 (they stop working once the user logs out
+        // or changes password, which bumps the epoch).
+        sessionVersion: typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0,
+      };
     }
     return null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Revoke every outstanding session for a user by advancing their
+ * session-version epoch. Stateless JWTs issued at earlier versions are
+ * rejected by getCurrentAuth from this point on.
+ */
+export async function revokeUserSessions(userId: string): Promise<void> {
+  await db
+    .update(users)
+    .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(eq(users.id, userId));
 }
 
 export function sessionCookieOptions(req?: Request) {
@@ -109,5 +131,8 @@ export async function getCurrentAuth(req?: Request | null): Promise<AuthContext 
     .where(eq(users.id, session.userId))
     .limit(1);
   if (!row || row.w.id !== session.workspaceId) return null;
+  // Revocation check: tokens minted before a logout/password-change bump
+  // carry an older epoch and are rejected even though the JWT itself verifies.
+  if ((row.u.sessionVersion ?? 0) !== session.sessionVersion) return null;
   return { user: row.u, workspace: row.w };
 }

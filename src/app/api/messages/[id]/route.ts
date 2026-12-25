@@ -138,7 +138,7 @@ const actionHandler = route(async ({ req, params, auth }) => {
 
   // ---- send through configured provider (centralized safeguards) ----
   if (input.action === "send") {
-    rateLimit(`send:${auth.workspace.id}`, 30, 60_000);
+    await rateLimit(`send:${auth.workspace.id}`, 30, 60_000);
     const eligibility = await evaluateSendEligibility({ workspace: auth.workspace, lead, message, campaign });
     if (!eligibility.ok) throw blockerError(eligibility.blockers);
 
