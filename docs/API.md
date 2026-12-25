@@ -40,7 +40,7 @@ with proper status codes (400 validation, 401 unauthenticated, 404 not found, 40
 |---|---|---|
 | POST | `/api/verification` | `{leadIds[≤200]}` or `{allPending:true}` (one is required, else 400) → syntax/DNS-MX/(optional provider); results labelled `mailbox` vs `domain_level_only` vs `syntax_only` |
 | POST | `/api/classification` | `{leadIds[1..100]}` (required); Gemini when `GEMINI_API_KEY` is configured, else labelled `rules_fallback`. GET returns recent classification history |
-| POST | `/api/classification/:id/review` | `{action: approve\|override, buyerType?, confidence?, reasoning?}` human review |
+| POST | `/api/classification/:id/review` | `{status: "approved"\|"overridden", overrideType?: B2B\|INDIVIDUAL\|POTENTIAL_BUSINESS\|UNCERTAIN}` — `overrideType` is required when `status="overridden"` (400 otherwise); human review applies the effective type to the lead |
 
 ## Products & files
 
