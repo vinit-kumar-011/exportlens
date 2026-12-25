@@ -152,6 +152,12 @@ export async function evaluateSendEligibility(args: {
   lead: Lead;
   message: OutreachMessage;
   campaign: OutreachCampaign | null;
+  /**
+   * Set when the caller has already atomically claimed this message
+   * (batch flow): the claim itself proves no other sender has it, so the
+   * "queued = in progress" blocker must not fire against our own claim.
+   */
+  claimedByCaller?: boolean;
 }): Promise<Eligibility> {
   const { workspace, lead, message, campaign } = args;
   const blockers: SendBlocker[] = [];
@@ -163,7 +169,7 @@ export async function evaluateSendEligibility(args: {
   // Message state
   if (message.status === "sent" || message.status === "replied") {
     push("already_sent", "This message has already been sent.", true);
-  } else if (message.status === "queued") {
+  } else if (message.status === "queued" && !args.claimedByCaller) {
     push("send_in_progress", "This message is currently being sent by another request.", true);
   }
 

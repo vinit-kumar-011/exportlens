@@ -1,8 +1,8 @@
-import { eq, and, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { leads } from "@/db/schema";
-import { ApiError, parseBody, route } from "@/lib/api";
+import { parseBody, route } from "@/lib/api";
 import { companyLocationKey, domainOf } from "@/lib/leads-core";
 import { normalizeEmail } from "@/lib/email-syntax";
 import { logActivity } from "@/lib/activity";
@@ -15,7 +15,6 @@ import { mergeDuplicateLeads } from "@/lib/lead-merge";
 export const GET = route(async ({ auth }) => {
   const rows = await db.select().from(leads).where(eq(leads.workspaceId, auth.workspace.id));
 
-  type Key = { id: string };
   const byEmail = new Map<string, string[]>();
   const byDomain = new Map<string, string[]>();
   const byLoc = new Map<string, string[]>();

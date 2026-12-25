@@ -9,22 +9,27 @@ Pipeline: **DISCOVER → EXTRACT → VALIDATE → CLASSIFY → ORGANIZE → OUTR
 ## Stack
 
 - **Next.js 15 (App Router) + React 19 + TypeScript**
-- **PostgreSQL + Drizzle ORM** (16 tables, FK-cascade, unique indexes, workspace isolation)
-- **Zod** server-side validation, consistent `{data}` / `{error:{message,code}}` contract
-- **JWT sessions** (httpOnly `el_session` cookie), bcrypt password hashing, route rate-limits
+- **PostgreSQL + Drizzle ORM** (16 tables, FK constraints, unique indexes, workspace isolation; committed migration in `drizzle/`)
+- **Zod** server-side validation, consistent `{data}` / `{error:{message,code,details?}}` contract
+- **JWT sessions** (httpOnly `el_session` cookie; in-memory-only token fallback for cookie-blocking preview frames — never persisted to localStorage), bcrypt password hashing, route rate-limits (429 contract)
 - **Tailwind CSS v4** premium dark/light B2S UI, recharts visualisations
-- **Vitest** test suite (55 tests, executed against the real database)
+- **Vitest** test suite (98 tests, executed against a real PostgreSQL) + GitHub Actions CI on every push
 
 ## Quick start
 
 ```bash
-cp .env.example .env          # set DATABASE_URL (required); everything else is optional
-npm install
-npx drizzle-kit push          # create/update schema
+cp .env.example .env          # set DATABASE_URL + AUTH_SECRET (both required); everything else is optional
+npm ci                        # or: npm install
+npm run db:migrate            # apply committed migrations (fresh DBs)
+# existing databases created ad-hoc can instead run: npm run db:push
 npm run dev                   # development on :3000
 # or production:
 npm run build && npm start
 ```
+
+Both `DATABASE_URL` and `AUTH_SECRET` are mandatory in every environment: the app
+fails fast instead of falling back to hardcoded credentials. `AUTH_SECRET` must be
+a random value of at least 32 characters (`openssl rand -hex 32`).
 
 Required env: `DATABASE_URL`, `AUTH_SECRET`. Optional (each enables a labelled capability):
 `GEMINI_API_KEY`, `GEMINI_MODEL`, `ZEROBOUNCE_API_KEY`, `SMTP_*`/`RESEND_API_KEY`,
@@ -42,7 +47,7 @@ Required env: `DATABASE_URL`, `AUTH_SECRET`. Optional (each enables a labelled c
 | AI classification | `/classification` | Gemini structured JSON, retries, batch, history, human override; rules fallback clearly labelled (`source=rules_fallback`), low confidence → manual review |
 | Products & catalogues | `/products` | CRUD, PDF/image upload (storage dir), preview, associate with leads/campaigns |
 | Outreach studio | `/outreach` | composer, templates + `{{variables}}`, drafts, send safeguards, provider adapter (draft-only without credentials) |
-| Campaigns | `/campaigns` | controlled batches, daily limits, pause/resume, duplicate-send prevention |
+| Campaigns | `/campaigns` | controlled batches: generate drafts → resume → **send drafts** (server-side daily quota, pacing, per-recipient eligibility; partial failures reported) → pause/complete |
 | Reports | `/reports` | date/country/source filters, CSV export, printable, metric definitions |
 | Integrations | `/settings` → `/api/integrations` | server-side env status, never exposes secrets |
 | Settings | `/settings` | account, workspace sender identity, demo load/reset, suppression list |
@@ -61,13 +66,30 @@ carry `provider=gemini | rules_fallback | manual_override`.
 
 ## Send safeguards
 
-- Suppression list (unsubscribes/bounces) — hard block
-- One message per lead per campaign (DB unique index `outreach_messages_unique_send`)
-- 30-day cross-campaign cooldown per address
-- Daily quota per campaign
-- **No auto-send**: messages start as `draft`; sending requires an explicit action and a
-  configured provider — otherwise the API returns an honest `no_provider` error and offers
-  "Mark as sent"
+All sends (single + campaign batch) go through one eligibility service
+(`src/lib/send-service.ts`). Before anything is attempted it verifies: recipient
+address + syntax, lead qualified/approved (latest human-approved B2B
+classification or qualified status), latest verification trustworthy
+(mailbox-level preferred; domain-level allowed with a visible warning), not
+suppressed, outside the 30-day cooldown from **real** send history, no unresolved
+template variables, sender identity configured, provider genuinely configured
+(placeholders don't count), campaign running, daily quota not exhausted, no
+duplicate sent message in the campaign, and catalogue attachments actually
+deliverable (the email must never promise an attachment that isn't sent).
+
+- Suppression list (unsubscribes/bounces) — **hard block, no override exists**
+- One message per lead per campaign (DB unique index) + atomic draft→queued claims
+  (concurrent senders can't double-send or overrun the daily quota)
+- 30-day cross-campaign cooldown per address, from real `sent` history
+- Daily quota per campaign, enforced under a campaign-row lock at claim time
+- Every provider send carries a signed unsubscribe link (body footer +
+  `List-Unsubscribe` / one-click headers) and any catalogue PDFs (≤5 files, 25 MB)
+- Failed/unaccepted sends are recorded as `failed` with the provider error — never as sent
+- **No auto-send**: messages start as `draft`; sending needs an explicit action and a
+  configured provider — otherwise an honest `no_provider` error. "Mark as sent"
+  records mail sent manually outside ExportLens: soft blockers require an explicit,
+  audited override (logged with its reasons); suppression/invalid addresses can
+  never be overridden
 
 ## Tests (executed)
 
@@ -96,6 +118,16 @@ workspace isolation (leads + files), DB-level duplicate-send constraint.
   adapter stubs with `requires_configuration` status — no scraping, no invented endpoints.
   Google CSE works with `GOOGLE_CSE_API_*`.
 - Screenshots: capture from the running preview (no headless browser in this sandbox).
+- **Rate limiting is in-memory per process** (see the note in `src/lib/rate-limit.ts`):
+  limits are exact for single-instance deployments; multi-instance serverless would
+  need a shared store. Counters reset on restart.
+- **Catalogue storage is local disk** (`STORAGE_DIR`, 15 MB/file, magic-byte validated):
+  fine for single-instance hosting; ephemeral/serverless filesystems need the planned
+  object-storage implementation behind the same `src/lib/storage.ts` interface.
+- **Preview-frame sessions**: the Arena preview iframe blocks cookies, so the session
+  token is kept in memory only (never in localStorage). A manual page reload inside
+  that iframe therefore returns to the login screen; in a normal browser tab the
+  httpOnly cookie keeps the session across reloads.
 
 ## Documentation
 

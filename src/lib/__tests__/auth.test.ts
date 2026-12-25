@@ -7,6 +7,7 @@ import {
 import { ensureDefaultTemplates } from "@/lib/template-service";
 import { SignJWT } from "jose";
 import { authSecretBytes, AuthConfigError } from "@/lib/auth-secret";
+import { rateLimit, resetRateLimits, RateLimitError } from "@/lib/rate-limit";
 
 const runId = Math.random().toString(36).slice(2, 8);
 const EMAIL = `auth-test-${runId}@example.com`;
@@ -124,5 +125,23 @@ describe("auth: registration side-effects (user + workspace + templates)", () =>
     await expect(
       db.insert(schema.users).values({ email: EMAIL, name: "Dup", passwordHash }),
     ).rejects.toThrow();
+  });
+});
+
+describe("rate limiting", () => {
+  it("throws a 429 RateLimitError past the window limit (not a generic 500)", () => {
+    resetRateLimits();
+    const key = `test:${Math.random().toString(36).slice(2, 8)}`;
+    rateLimit(key, 2, 60_000);
+    rateLimit(key, 2, 60_000);
+    try {
+      rateLimit(key, 2, 60_000);
+      expect.unreachable("third call should be limited");
+    } catch (e) {
+      expect(e).toBeInstanceOf(RateLimitError);
+      expect((e as RateLimitError).status).toBe(429);
+      expect((e as RateLimitError).code).toBe("rate_limited");
+    }
+    resetRateLimits();
   });
 });

@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { leads } from "@/db/schema";
 import { ApiError, route } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
-import { buildPreviewRows, parseCsv, parsePaste, parseJsonLeads, applyMapping, suggestMapping, type LeadField, rawLeadSchema, leadFields } from "@/lib/import";
+import { buildPreviewRows, parseCsv, parsePaste, parseJsonLeads, suggestMapping, type LeadField, rawLeadSchema, leadFields } from "@/lib/import";
 import { normalizeEmail } from "@/lib/email-syntax";
 import { companyLocationKey } from "@/lib/leads-core";
 import { z } from "zod";

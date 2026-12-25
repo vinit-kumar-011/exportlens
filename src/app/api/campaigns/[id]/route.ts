@@ -125,7 +125,7 @@ export const POST = route(async ({ req, params, auth }) => {
         skipped.push({ messageId: message.id, leadId: message.leadId, reasons: ["Lead no longer exists"] });
         continue;
       }
-      const eligibility = await evaluateSendEligibility({ workspace: auth.workspace, lead, message, campaign });
+      const eligibility = await evaluateSendEligibility({ workspace: auth.workspace, lead, message, campaign, claimedByCaller: true });
       if (!eligibility.ok) {
         await releaseClaim(message.id);
         skipped.push({

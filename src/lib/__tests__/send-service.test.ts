@@ -221,6 +221,18 @@ describe("atomic claiming + provider execution", () => {
     expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
   });
 
+  it("eligibility accepts a message claimed by the caller (batch flow) but blocks foreign claims", async () => {
+    const lead = await makeLead();
+    await verify(lead);
+    const msg = await makeMessage(lead.id);
+    const claimed = await claimMessageForSend(msg, null);
+    expect(claimed.status).toBe("queued");
+    const foreign = await evaluateSendEligibility({ workspace, lead, message: claimed, campaign: null });
+    expect(foreign.blockers.map((b) => b.code)).toContain("send_in_progress");
+    const own = await evaluateSendEligibility({ workspace, lead, message: claimed, campaign: null, claimedByCaller: true });
+    expect(own.ok).toBe(true);
+  });
+
   it("sends via provider with unsubscribe headers/footer and catalogue attachment, then records sent", async () => {
     const lead = await makeLead();
     await verify(lead);
